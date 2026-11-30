@@ -33,10 +33,12 @@ import {
   type ServiceMarks,
   type ShopRates,
 } from '@/lib/service-line'
+import { EXTRA_WORK, jobIsClosed } from '@/lib/extra-work'
 import {
   vehicleLabel,
   type Customer,
   type DepositKind,
+  type JobStage,
   type Quote,
   type QuoteLine,
   type Vehicle,
@@ -149,6 +151,9 @@ export interface AddOnJobContext {
   /** The job's AOG / Nights & weekends markers (0065): an add-on quote for
    *  an aircraft starts from them. */
   marks?: ServiceMarks
+  /** The job's stage. A finished job takes no more work, so approving this
+   *  quote starts a new job instead (0074, lib/extra-work). */
+  stage: JobStage
 }
 
 /**
@@ -171,7 +176,8 @@ export default function QuoteForm({
   onSaved?: (quoteId: string) => void
   /** Present = this quote authorizes EXTRA work on an existing job: customer,
       vehicle, and labor rate come from the job, and approval applies lines to
-      that job instead of creating a new one. */
+      that job instead of creating a new one — unless the job is finished by
+      then, when the work starts a new job (0074). */
   addOnJob?: AddOnJobContext
   /** Open recommendations for the vehicle — tappable prefill lines. */
   suggestions?: QuoteSuggestion[]
@@ -721,9 +727,16 @@ export default function QuoteForm({
 
       {addOnJob && !editing && (
         <div className="card !py-2 text-sm" style={{ color: 'var(--text2)' }}>
-          <b>{addOnJob.customer_name}</b> · {addOnJob.vehicle_label} — when the customer
-          approves, the approved lines and labor go onto <b>{addOnJob.job_number}</b>, not a
-          new job. Labor bills at the job&apos;s rate.
+          <b>{addOnJob.customer_name}</b> · {addOnJob.vehicle_label} —{' '}
+          {jobIsClosed(addOnJob) ? (
+            // A finished job takes no more work (0074, the owner's rule).
+            <>{EXTRA_WORK.formClosed(addOnJob.job_number)} Labor is quoted at that job&apos;s rate.</>
+          ) : (
+            <>
+              when the customer approves, the approved lines and labor go onto{' '}
+              <b>{addOnJob.job_number}</b>, not a new job. Labor bills at the job&apos;s rate.
+            </>
+          )}
         </div>
       )}
       {editing && quote.job_id && (

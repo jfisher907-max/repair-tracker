@@ -13,6 +13,7 @@ import { formatCents } from '@/lib/money'
 import { todayLocalIso } from '@/lib/date'
 import { buildQuoteEmail } from '@/lib/quote-email'
 import { PAPER, lineOf, marksOf, paperErrorWords, serviceMarkText } from '@/lib/service-line'
+import { EXTRA_WORK, isJobClosedError, startsNewJob, type AddOnTarget } from '@/lib/extra-work'
 import {
   vehicleLabel,
   type Customer,
@@ -84,6 +85,23 @@ export default function QuoteDetailPage({ params }: { params: Promise<{ id: stri
   /** Converting: the job is booked (0043), so the panel asks for the drop-off day. */
   const [booking, setBooking] = useState(false)
   const [bookedDate, setBookedDate] = useState('')
+  /** The job an add-on quote was written against, while the quote has not
+   *  landed yet. A finished one sends the work to a new job (0074). */
+  const [addOnJob, setAddOnJob] = useState<AddOnTarget | null>(null)
+  /** Why a tap on Apply / Start a new job did not do what its label said. */
+  const [landMsg, setLandMsg] = useState('')
+
+  /** The add-on's job as it stands right now, or null if it is gone. */
+  const readAddOnJob = useCallback(async (jobId: string): Promise<AddOnTarget | null> => {
+    const { data, error } = await supabase
+      .from('jobs')
+      .select('id, job_number, stage')
+      .eq('id', jobId)
+      .is('deleted_at', null)
+      .maybeSingle()
+    if (error) throw error
+    return (data as AddOnTarget | null) ?? null
+  }, [])
 
   const load = useCallback(async () => {
     const [{ data: q }, { data: l }, { data: s }, { data: a }] = await Promise.all([
@@ -116,10 +134,22 @@ export default function QuoteDetailPage({ params }: { params: Promise<{ id: stri
       setQuote(row as Quote)
       setCustomer(c)
       setVehicle(v)
+      // Only an add-on that has not landed has a decision left to make. A
+      // failed read leaves it unknown: the button then says "Apply to job" and
+      // the tap itself reads the job again before doing anything.
+      if (row.job_id && !row.applied_at) {
+        try {
+          setAddOnJob(await readAddOnJob(row.job_id))
+        } catch {
+          setAddOnJob(null)
+        }
+      } else {
+        setAddOnJob(null)
+      }
     }
     setLines((l as QuoteLine[]) ?? [])
     setSettings(s as Settings)
-  }, [id])
+  }, [id, readAddOnJob])
 
   useEffect(() => {
     load()
@@ -378,8 +408,15 @@ export default function QuoteDetailPage({ params }: { params: Promise<{ id: stri
     setTimeout(() => setShareMsg(''), 3000)
   }
 
-  /** Add-on path: the job already exists — approved lines and labor go onto it. */
+  /**
+   * Add-on path: the job already exists. While it is OPEN, the approved lines
+   * and labor go onto it. Once it is FINISHED, the same work starts a new job
+   * instead (0074, the owner's rule): this opens the booking panel and
+   * runConvert does the rest. Decided on a fresh read, never on what the page
+   * showed when it loaded.
+   */
   async function applyToJob() {
+    setLandMsg('')
     // Fresh reads for the confirm: the customer may have responded on their
     // phone since this page loaded, changing status and declined flags. (The
     // RPC reads its own fresh copy inside the transaction regardless.)
@@ -389,7 +426,7 @@ export default function QuoteDetailPage({ params }: { params: Promise<{ id: stri
         supabase.from('quote_lines').select('*').eq('quote_id', id).order('created_at'),
         supabase
           .from('jobs')
-          .select('id, job_number, labor_hours, labor_rate_cents, work_performed')
+          .select('id, job_number, stage, labor_hours, labor_rate_cents, work_performed')
           .eq('id', quote!.job_id!)
           .is('deleted_at', null)
           .single(),
@@ -403,6 +440,13 @@ export default function QuoteDetailPage({ params }: { params: Promise<{ id: stri
     if (current.applied_at) {
       alert('This quote was already applied.')
       await load()
+      return
+    }
+    const target: AddOnTarget = { id: job.id, job_number: job.job_number, stage: job.stage }
+    setAddOnJob(target)
+    if (startsNewJob(current, target)) {
+      setBookedDate(todayLocalIso())
+      setBooking(true)
       return
     }
     const approved = currentLines.filter((l) => !l.declined)
@@ -437,8 +481,18 @@ export default function QuoteDetailPage({ params }: { params: Promise<{ id: stri
       } catch {}
       router.push(`/jobs/${job.id}`)
     } catch (e) {
-      alert(`Apply didn't finish: ${e instanceof Error ? e.message : String(e)} — nothing was added; try again.`)
       setConverting(false)
+      // The job was marked done between the read above and the save, and the
+      // database refused (0074). Nothing was added; offer the new job.
+      if (isJobClosedError(e)) {
+        setAddOnJob({ ...target, stage: 'done' })
+        setLandMsg(EXTRA_WORK.closedMeanwhile(job.job_number))
+        setBookedDate(todayLocalIso())
+        setBooking(true)
+        return
+      }
+      const message = (e as { message?: string } | null)?.message ?? String(e)
+      alert(`Apply didn't finish: ${message} — nothing was added; try again.`)
     }
   }
 
@@ -483,9 +537,34 @@ export default function QuoteDetailPage({ params }: { params: Promise<{ id: stri
    */
   async function runConvert() {
     setConverting(true)
+    setLandMsg('')
+    /** An add-on whose job is finished (0074): the job that comes back must
+     *  be a NEW one, never this one. */
+    const from = quote!.job_id && !quote!.applied_at ? addOnJob : null
     try {
       const { data: jobId, error } = await supabase.rpc('convert_quote_to_job', { p_quote_id: id })
       if (error) throw error
+      if (from && jobId === from.id) {
+        // The database handed back the finished job and created nothing. Say
+        // which of the three reasons it was, from fresh reads, and stay here:
+        // opening the old job would look like the work had landed on it.
+        const [{ data: fresh }, now] = await Promise.all([
+          supabase.from('quotes').select('status, applied_at').eq('id', id).single(),
+          readAddOnJob(from.id).catch(() => null),
+        ])
+        const status = (fresh as { status: string } | null)?.status
+        setLandMsg(
+          status === 'declined'
+            ? EXTRA_WORK.declinedMeanwhile
+            : now && now.stage !== 'done'
+              ? EXTRA_WORK.reopenedMeanwhile(from.job_number)
+              : EXTRA_WORK.needsUpdate(from.job_number),
+        )
+        setBooking(false)
+        setConverting(false)
+        await load()
+        return
+      }
       if (bookedDate) {
         const { error: dateErr } = await supabase.from('jobs').update({ date: bookedDate }).eq('id', jobId)
         if (dateErr) {
@@ -539,6 +618,10 @@ export default function QuoteDetailPage({ params }: { params: Promise<{ id: stri
   // converts headless — so the warning lives here. The approved-total check
   // counts only APPROVED quotes, so a job made from an unapproved one reads
   // as over until the customer's OK is on file.
+  /** The finished job this add-on was written against, when the work will
+   *  start a new job instead of landing on it (0074). Null otherwise. */
+  const newJobFrom = startsNewJob(quote, addOnJob) ? addOnJob : null
+
   const notApprovedNote =
     quote.status !== 'approved'
       ? `This quote is ${quote.status.toUpperCase()} — the customer hasn't approved it. Record their OK on the quote first (Record approval), or the job will show as over what was approved.`
@@ -722,6 +805,8 @@ export default function QuoteDetailPage({ params }: { params: Promise<{ id: stri
               '→ Open job'
             ) : converting ? (
               'Working…'
+            ) : newJobFrom ? (
+              'Start a new job'
             ) : quote.job_id ? (
               'Apply to job'
             ) : (
@@ -730,6 +815,14 @@ export default function QuoteDetailPage({ params }: { params: Promise<{ id: stri
           </button>
           <button className="btn btn-sm btn-danger" onClick={softDelete}>Delete</button>
         </div>
+        {/* Why the button says "Start a new job" on a quote written as extra
+            work (0074), and what a tap that did something else just did. */}
+        {newJobFrom && !booking && !landMsg && (
+          <p className="text-sm" style={{ color: 'var(--text2)' }}>{EXTRA_WORK.hintClosed(newJobFrom.job_number)}</p>
+        )}
+        {landMsg && (
+          <p className="text-sm" role="status" style={{ color: 'var(--status-wait-fg)' }}>{landMsg}</p>
+        )}
         {shareMsg && <p className="text-sm" style={{ color: 'var(--green)' }}>{shareMsg}</p>}
         {emailOpened && (emailMarkedSent || !email.to) && (
           <div className="card space-y-2" role="status">
@@ -808,7 +901,17 @@ export default function QuoteDetailPage({ params }: { params: Promise<{ id: stri
         )}
         {booking && (
           <div className="card space-y-2">
-            <span className="label !mb-0">Create a job from {quote.quote_number}</span>
+            <span className="label !mb-0">
+              {newJobFrom ? `Start a new job from ${quote.quote_number}` : `Create a job from ${quote.quote_number}`}
+            </span>
+            {newJobFrom && (
+              <>
+                <p className="text-sm">{EXTRA_WORK.panelClosed(newJobFrom.job_number)}</p>
+                <p className="text-xs" style={{ color: 'var(--text3)' }}>
+                  {EXTRA_WORK.panelReopen(newJobFrom.job_number)}
+                </p>
+              </>
+            )}
             <p className="text-xs" style={{ color: 'var(--text3)' }}>
               The approved lines land on the job at the prices the customer approved, and each
               receipt fills in what you paid.

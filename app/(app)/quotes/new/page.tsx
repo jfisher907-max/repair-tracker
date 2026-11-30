@@ -12,7 +12,8 @@ import { vehicleLabel, type Customer, type Job, type Vehicle } from '@/lib/types
  * Plain visit: a blank quote. With ?job=<id> (the job page's "Quote extra
  * work" button): an add-on quote — customer, vehicle, and labor rate come
  * from that job, and approval will apply lines to it rather than create a
- * new job.
+ * new job — while that job is still open. Once it is finished, the approved
+ * work starts a new job instead (0074, lib/extra-work).
  */
 export default function NewQuotePage() {
   // Static route: the searchParams prop is the empty prerender-time value, so
@@ -54,6 +55,9 @@ function NewQuoteInner() {
           vehicle_label: vehicleLabel(job.vehicle),
           // AOG / Nights & weekends carry over to the add-on's paper (0065).
           marks: marksOf(job),
+          // A finished job takes no more work: the form says the quote will
+          // start a new job instead (0074).
+          stage: job.stage,
         })
         // Last visit's "not today" is this visit's one-tap upsell: open
         // recommendations for this vehicle prefill as quote lines.
