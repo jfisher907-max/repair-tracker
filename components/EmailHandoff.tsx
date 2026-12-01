@@ -12,10 +12,17 @@
 // so the card never guesses. It shows after every tap and always offers the
 // two ways that need no mail app: Gmail in the browser, and the text itself.
 // A device that writes from Gmail can make that what the button does.
+//
+// The card also says who the email is to and which address it leaves from
+// (owner, 2026-12-01: "it also doesn't show me which email address the report
+// will be sent from"). Gmail's own new-message window shows no From line
+// unless the account has more than one sending address, so the page says it.
+//
+// Used by the estimate, the invoice and the inspection report.
 
 import { useState, type ReactNode } from 'react'
 import { setEmailVia, useEmailVia } from '@/lib/email-via'
-import { gmailComposeHref, isGmailAddress } from '@/lib/mailto'
+import { gmailHandoff, isGmailAddress } from '@/lib/mailto'
 
 export interface EmailDraft {
   to: string
@@ -28,11 +35,14 @@ export interface EmailDraft {
 export function EmailButton({
   email,
   from,
+  size = 'sm',
   onTap,
 }: {
   email: EmailDraft
   /** The shop's own address: which Google account writes it, in Gmail. */
   from?: string | null
+  /** 'md' where it sits in a row of full-size buttons (the report's page). */
+  size?: 'sm' | 'md'
   /** Runs on the tap, before the email opens. Return false to stop it. */
   onTap?: () => boolean | void
 }) {
@@ -41,8 +51,8 @@ export function EmailButton({
     // A real link, not a script: the mail app (or the Gmail tab) opens from a
     // plain tap, which no browser blocks.
     <a
-      className="btn btn-sm"
-      href={gmail ? gmailComposeHref(email.to, email.subject, email.body, from) : email.href}
+      className={size === 'md' ? 'btn' : 'btn btn-sm'}
+      href={gmail ? gmailHandoff(email.to, email.subject, email.body, from).href : email.href}
       target={gmail ? '_blank' : undefined}
       rel={gmail ? 'noopener noreferrer' : undefined}
       onClick={(e) => {
@@ -90,6 +100,9 @@ export function EmailCard({
   }
 
   const fromGmail = isGmailAddress(from) ? from!.trim() : null
+  // Gmail's own address for this email. One too long for it opens Gmail with
+  // the To and Subject only, and the card says the text has to be pasted.
+  const inGmail = gmailHandoff(email.to, email.subject, email.body, from)
 
   return (
     <div className="card space-y-2" role="status">
@@ -100,16 +113,50 @@ export function EmailCard({
         </p>
       )}
       {children}
+      {/* Who it is to and which address it leaves from. The mail app's own
+          address is something a page cannot read, so that is said, not guessed. */}
+      <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-sm">
+        {email.to && (
+          <>
+            <dt style={{ color: 'var(--text3)' }}>To</dt>
+            <dd className="min-w-0 break-words">{email.to}</dd>
+          </>
+        )}
+        <dt style={{ color: 'var(--text3)' }}>From</dt>
+        <dd className="min-w-0 break-words">
+          {gmail ? (
+            fromGmail ? (
+              <>
+                {fromGmail}{' '}
+                <span style={{ color: 'var(--text3)' }}>in Gmail, when that account is signed in on this device</span>
+              </>
+            ) : (
+              <span style={{ color: 'var(--text3)' }}>the Google account this browser opens Gmail with</span>
+            )
+          ) : (
+            <>
+              <span style={{ color: 'var(--text3)' }}>the address your mail app sends from.</span>
+              {fromGmail && (
+                <>
+                  {' '}
+                  <span style={{ color: 'var(--text3)' }}>Open in Gmail writes it from</span> {fromGmail}
+                  <span style={{ color: 'var(--text3)' }}>.</span>
+                </>
+              )}
+            </>
+          )}
+        </dd>
+      </dl>
       <p className="text-sm">
         {gmail ? (
           // Said as what the button does, not as what just happened: the box
           // below may have been ticked a moment ago, after a tap that went to
           // the mail app.
-          <>
-            Gmail opens in a new tab with this {what} written out
-            {fromGmail ? <>, from {fromGmail} if that account is signed in here</> : null}. If no tab opened, use Open
-            in Gmail.
-          </>
+          inGmail.whole ? (
+            <>Gmail opens in a new tab with this {what} written out. If no tab opened, use Open in Gmail.</>
+          ) : (
+            <>Gmail opens in a new tab with the address and the subject filled in.</>
+          )
         ) : (
           <>
             Your mail app should be opening with this {what} written out. Nothing opened, or it is not the mail you
@@ -117,12 +164,18 @@ export function EmailCard({
           </>
         )}
       </p>
+      {!inGmail.whole && (
+        <p className="text-sm" style={{ color: 'var(--orange)' }}>
+          This {what} is too long for Gmail to open already written. Open in Gmail fills in the address and the
+          subject; tap Copy the email and paste the text in.
+        </p>
+      )}
       <div className="flex flex-wrap items-center gap-2">
         {/* Always here, in either mode: it is also how the box below, once
             ticked, is put to use without tapping Email again. */}
         <a
           className="btn btn-sm"
-          href={gmailComposeHref(email.to, email.subject, email.body, from)}
+          href={inGmail.href}
           target="_blank"
           rel="noopener noreferrer"
         >

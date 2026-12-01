@@ -82,3 +82,27 @@ export function gmailComposeHref(to: string, subject: string, body: string, from
     `&body=${encodeURIComponent(body)}`
   )
 }
+
+/**
+ * Gmail answers a new-message address longer than about 8,190 characters with
+ * a bare "Bad Request" page (measured 2026-12-01: 8,191 accepted, 8,291
+ * refused). This is the longest one the app hands it, with room to spare.
+ */
+export const GMAIL_HREF_MAX = 7500
+
+/**
+ * The Gmail address for an email, and whether it carries the whole thing. An
+ * email too long for it (a report with a long list of findings, an estimate
+ * with dozens of lines) still opens Gmail with the To and Subject filled in;
+ * `whole` is false so the page can say the text has to be pasted.
+ */
+export function gmailHandoff(
+  to: string,
+  subject: string,
+  body: string,
+  from?: string | null,
+): { href: string; whole: boolean } {
+  const href = gmailComposeHref(to, subject, body, from)
+  if (href.length <= GMAIL_HREF_MAX) return { href, whole: true }
+  return { href: gmailComposeHref(to, subject, '', from), whole: false }
+}

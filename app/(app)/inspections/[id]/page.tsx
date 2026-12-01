@@ -33,7 +33,13 @@ import {
   type Rating,
   type TreadMeasure,
 } from '@/lib/inspections'
+import { buildInspectionEmail, inspectionShareText } from '@/lib/inspection-email'
+import type { PublicInspection } from '@/lib/inspection-report'
+import { EmailButton, EmailCard } from '@/components/EmailHandoff'
 import type { Vehicle } from '@/lib/types'
+
+/** The job's vehicle with its customer: who a report's email is written to. */
+type JobVehicle = Vehicle & { customer: { name: string; email: string | null } | null }
 
 const RATING_STYLE: Record<Rating, { bg: string; fg: string }> = {
   ok: { bg: 'var(--status-ok-bg)', fg: 'var(--status-ok-fg)' },
@@ -80,14 +86,26 @@ export default function InspectionPage({ params }: { params: Promise<{ id: strin
   const [busy, setBusy] = useState(false)
   const [adding, setAdding] = useState<Record<string, string>>({})
   const [confirmVoid, setConfirmVoid] = useState(false)
+  const [customer, setCustomer] = useState<{ name: string; email: string | null } | null>(null)
+  /** The report as its own link returns it: what the share words and the
+   *  email are built from. Null while it is a draft, void, or its link is off. */
+  const [shared, setShared] = useState<PublicInspection | null>(null)
+  /** Email was tapped: its card is showing. */
+  const [emailOpened, setEmailOpened] = useState(false)
 
   async function reload() {
     try {
       const r = await loadInspection(id)
       setIns(r.inspection)
       setItems(r.items)
-      const { data } = await supabase.from('jobs').select('vehicle:vehicles(*)').eq('id', r.inspection.job_id).single()
-      setVehicle(((data as unknown as { vehicle: Vehicle | null }) ?? { vehicle: null }).vehicle)
+      const { data } = await supabase
+        .from('jobs')
+        .select('vehicle:vehicles(*, customer:customers(name, email))')
+        .eq('id', r.inspection.job_id)
+        .single()
+      const v = ((data as unknown as { vehicle: JobVehicle | null }) ?? { vehicle: null }).vehicle
+      setVehicle(v)
+      setCustomer(v?.customer ?? null)
     } catch (e) {
       setError(inspectionErrorWords(e, 'open this inspection'))
     }
@@ -100,14 +118,37 @@ export default function InspectionPage({ params }: { params: Promise<{ id: strin
         if (!alive) return
         setIns(r.inspection)
         setItems(r.items)
-        const { data } = await supabase.from('jobs').select('vehicle:vehicles(*)').eq('id', r.inspection.job_id).single()
-        if (alive) setVehicle(((data as unknown as { vehicle: Vehicle | null }) ?? { vehicle: null }).vehicle)
+        const { data } = await supabase
+          .from('jobs')
+          .select('vehicle:vehicles(*, customer:customers(name, email))')
+          .eq('id', r.inspection.job_id)
+          .single()
+        if (!alive) return
+        const v = ((data as unknown as { vehicle: JobVehicle | null }) ?? { vehicle: null }).vehicle
+        setVehicle(v)
+        setCustomer(v?.customer ?? null)
       })
       .catch((e) => alive && setError(inspectionErrorWords(e, 'open this inspection')))
     return () => {
       alive = false
     }
   }, [id])
+
+  // What the customer's link shows, read whenever the report is shareable
+  // (final, link on). The share words and the email come only from this, so
+  // they cannot say more than the link does.
+  const token = ins?.public_token ?? null
+  const shareable = ins?.status === 'final' && !ins.link_revoked_at
+  useEffect(() => {
+    if (!token || !shareable) return
+    let alive = true
+    supabase.rpc('get_public_inspection', { token }).then(({ data, error }) => {
+      if (alive) setShared(error ? null : ((data as PublicInspection | null) ?? null))
+    })
+    return () => {
+      alive = false
+    }
+  }, [token, shareable])
 
   const sections = useMemo(() => {
     const out: { section: string; items: InspectionItem[] }[] = []
@@ -135,6 +176,16 @@ export default function InspectionPage({ params }: { params: Promise<{ id: strin
   }
   const suggested = suggestVerdict(items, ins.package)
   const reportUrl = typeof window === 'undefined' ? '' : `${window.location.origin}/r/${ins.public_token}`
+  /** The report written out as an email (lib/inspection-email), once its link can be read. */
+  const email =
+    shareable && shared
+      ? buildInspectionEmail({
+          report: shared,
+          customerName: customer?.name ?? '',
+          customerEmail: customer?.email ?? null,
+          link: reportUrl,
+        })
+      : null
 
   function patchLocal(itemId: string, patch: Partial<InspectionItem>) {
     setItems((prev) => prev.map((i) => (i.id === itemId ? { ...i, ...patch } : i)))
@@ -233,7 +284,13 @@ export default function InspectionPage({ params }: { params: Promise<{ id: strin
 
   async function share() {
     try {
-      if (navigator.share) await navigator.share({ title: `${tpl.docType} ${ins!.report_number}`, url: reportUrl })
+      if (navigator.share)
+        await navigator.share({
+          title: `${tpl.docType} ${ins!.report_number}`,
+          // The paper, the vehicle and its one-line result, beside the link.
+          ...(shareable && shared ? { text: inspectionShareText(shared) } : {}),
+          url: reportUrl,
+        })
       else {
         await navigator.clipboard.writeText(reportUrl)
         setMsg('Link copied — text it to the customer ✓')
@@ -290,6 +347,11 @@ export default function InspectionPage({ params }: { params: Promise<{ id: strin
                     Share the link
                   </button>
                 )}
+                {/* The report written out as an email: the mail app, or Gmail
+                    on a device set to (EmailHandoff). */}
+                {email && (
+                  <EmailButton email={email} from={shared?.business?.email} size="md" onTap={() => setEmailOpened(true)} />
+                )}
                 <button
                   className="btn"
                   onClick={() => saveIns({ link_revoked_at: ins.link_revoked_at ? null : new Date().toISOString() })}
@@ -297,10 +359,21 @@ export default function InspectionPage({ params }: { params: Promise<{ id: strin
                   {ins.link_revoked_at ? 'Turn the link back on' : 'Turn the link off'}
                 </button>
               </div>
+              {/* After every Email tap: who it is to, which address it leaves
+                  from, and the ways that need no mail app. */}
+              {email && emailOpened && (
+                <EmailCard
+                  email={email}
+                  from={shared?.business?.email}
+                  what="report"
+                  customerName={customer?.name ?? ''}
+                  onClose={() => setEmailOpened(false)}
+                />
+              )}
               <p className="text-xs" style={{ color: 'var(--text3)' }}>
                 {ins.link_revoked_at
                   ? 'The link is off: anyone who has it sees “not available”, and the invoice no longer shows it. Turn it back on to save a PDF.'
-                  : 'Anyone with the link can read the report. It also shows on this job’s invoice. Save as PDF makes a file you can email.'}
+                  : 'Anyone with the link can read the report. It also shows on this job’s invoice. Email writes the findings out with the link; Save as PDF makes a file you can attach.'}
               </p>
               {!confirmVoid ? (
                 <button className="btn btn-sm btn-danger" onClick={() => setConfirmVoid(true)}>

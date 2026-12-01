@@ -2958,7 +2958,7 @@ export default function JobDetailPage({ params }: { params: Promise<{ id: string
       </div>
 
       {/* Inspection reports (0067, 0073): automotive only for now. */}
-      {serviceLine !== 'aviation' && <JobInspection jobId={id} />}
+      {serviceLine !== 'aviation' && <JobInspection jobId={id} customer={customer} />}
 
       {/* Notes + danger zone */}
       {job.notes && (
