@@ -12,6 +12,7 @@ import { syncJobPayment } from '@/lib/payments'
 import { formatCents } from '@/lib/money'
 import { todayLocalIso } from '@/lib/date'
 import { buildQuoteEmail } from '@/lib/quote-email'
+import { EmailButton, EmailCard } from '@/components/EmailHandoff'
 import { PAPER, lineOf, marksOf, paperErrorWords, serviceMarkText } from '@/lib/service-line'
 import { EXTRA_WORK, isJobClosedError, startsNewJob, type AddOnTarget } from '@/lib/extra-work'
 import {
@@ -720,24 +721,23 @@ export default function QuoteDetailPage({ params }: { params: Promise<{ id: stri
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <button className="btn btn-sm btn-primary" onClick={shareLink}>Send link</button>
-          {/* A real link, not a script: the mail app opens from a plain tap. */}
-          <a
-            className="btn btn-sm"
-            href={email.href}
-            onClick={(e) => {
+          {/* Opens the mail app, or Gmail on a device set to (EmailHandoff). */}
+          <EmailButton
+            email={email}
+            from={doc.business.email}
+            onTap={() => {
               if (needsAircraft) {
-                e.preventDefault()
                 alert(paperErrorWords('quote_needs_aircraft'))
-                return
+                return false
               }
               setEmailOpened(true)
               // The customer's link only takes an approval once the quote is
               // SENT (respond_public_quote), so a draft is marked sent on the
               // tap, not after: an email that asks for an approval its link
-              // then refuses is the worse mistake. A mailto: can't report
-              // whether the email went, so the card below offers Undo.
-              // Opening a mailto: doesn't unload the page, so this save
-              // finishes while the mail app opens.
+              // then refuses is the worse mistake. Neither a mailto: nor a
+              // Gmail tab can report whether the email went, so the card
+              // below offers Undo. Neither unloads the page, so this save
+              // finishes while the email opens.
               if (quote!.status === 'draft') {
                 setEmailMarkedSent(true)
                 void setStatus('sent')
@@ -745,9 +745,7 @@ export default function QuoteDetailPage({ params }: { params: Promise<{ id: stri
                 setEmailMarkedSent(false)
               }
             }}
-          >
-            Email
-          </a>
+          />
           <button className="btn btn-sm" onClick={() => window.print()}>Print</button>
           <button
             className="btn btn-sm"
@@ -824,44 +822,38 @@ export default function QuoteDetailPage({ params }: { params: Promise<{ id: stri
           <p className="text-sm" role="status" style={{ color: 'var(--status-wait-fg)' }}>{landMsg}</p>
         )}
         {shareMsg && <p className="text-sm" style={{ color: 'var(--green)' }}>{shareMsg}</p>}
-        {emailOpened && (emailMarkedSent || !email.to) && (
-          <div className="card space-y-2" role="status">
-            {!email.to && (
-              <p className="text-sm" style={{ color: 'var(--orange)' }}>
-                No email on file for {customer?.name || 'this customer'}. Type it into the To line, and add it to
-                their page for next time.
-              </p>
+        {/* After every Email tap: a page cannot tell whether a mail app opened,
+            so the ways that need none are always on offer (EmailHandoff). */}
+        {emailOpened && (
+          <EmailCard
+            email={email}
+            from={doc.business.email}
+            what={paper.quoteLower}
+            customerName={customer?.name ?? ''}
+            onClose={() => {
+              setEmailOpened(false)
+              setEmailMarkedSent(false)
+            }}
+          >
+            {emailMarkedSent && quote.status === 'sent' && (
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-sm">
+                  Marked as sent, so {customer?.name?.split(/\s+/)[0] || 'the customer'} can approve it from the
+                  link. Didn’t send the email?
+                </span>
+                <button
+                  className="btn btn-sm"
+                  onClick={async () => {
+                    setEmailOpened(false)
+                    setEmailMarkedSent(false)
+                    await setStatus('draft')
+                  }}
+                >
+                  Undo
+                </button>
+              </div>
             )}
-            <div className="flex flex-wrap items-center gap-2">
-              {emailMarkedSent && quote.status === 'sent' && (
-                <>
-                  <span className="text-sm">
-                    Marked as sent, so {customer?.name?.split(/\s+/)[0] || 'the customer'} can approve it from the
-                    link. Didn’t send the email?
-                  </span>
-                  <button
-                    className="btn btn-sm"
-                    onClick={async () => {
-                      setEmailOpened(false)
-                      setEmailMarkedSent(false)
-                      await setStatus('draft')
-                    }}
-                  >
-                    Undo
-                  </button>
-                </>
-              )}
-              <button
-                className="btn btn-sm"
-                onClick={() => {
-                  setEmailOpened(false)
-                  setEmailMarkedSent(false)
-                }}
-              >
-                OK
-              </button>
-            </div>
-          </div>
+          </EmailCard>
         )}
         {recording && (
           <div className="card space-y-2">

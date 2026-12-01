@@ -53,3 +53,32 @@ export function mailtoHref(to: string, subject: string, body: string): string {
     `&body=${encodeURIComponent(body.replace(/\n/g, '\r\n'))}`
   )
 }
+
+/** A Gmail address is a Google account by definition; any other may not be. */
+export function isGmailAddress(address: string | null | undefined): boolean {
+  return /^[^\s@]+@(gmail|googlemail)\.com$/i.test(address?.trim() ?? '')
+}
+
+/**
+ * The same email as a Gmail compose window in the browser.
+ *
+ * A mailto: link only wakes the device's own mail app. On a computer that app
+ * is often one the shop's mail was never set up in (Outlook on a new Windows
+ * PC) or nothing at all, and the browser then does nothing and says nothing.
+ * This address opens Gmail's own "new message" page with the To, Subject and
+ * Body filled in, the way the mailto: does on a phone.
+ *
+ * `from` is the shop's own address. When it is a Gmail address it picks which
+ * signed-in Google account writes the email (`authuser`), so an estimate does
+ * not go out from a personal account that happens to be first in the browser.
+ * Gmail keeps plain line breaks, so the body goes as it is.
+ */
+export function gmailComposeHref(to: string, subject: string, body: string, from?: string | null): string {
+  const account = isGmailAddress(from) ? `authuser=${encodeURIComponent(from!.trim())}&` : ''
+  return (
+    `https://mail.google.com/mail/?${account}view=cm&fs=1` +
+    `&to=${encodeURIComponent(to)}` +
+    `&su=${encodeURIComponent(subject)}` +
+    `&body=${encodeURIComponent(body)}`
+  )
+}

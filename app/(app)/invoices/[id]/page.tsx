@@ -11,6 +11,7 @@ import { buildInvoiceSnapshot, formatTaxRate, statusChipClass } from '@/lib/bill
 import { effectiveTaxRateBp } from '@/lib/calc'
 import { buildAuthorizationTrail, isOverApproval, loadJobAuthorization } from '@/lib/authorization'
 import { buildInvoiceEmail } from '@/lib/invoice-email'
+import { EmailButton, EmailCard } from '@/components/EmailHandoff'
 import { PAYMENT_METHODS, recordPayment, syncJobPayment } from '@/lib/payments'
 import { formatDate } from '@/lib/date'
 import { centsToInput, formatCents, parseMoney } from '@/lib/money'
@@ -394,17 +395,17 @@ export default function InvoiceDetailPage({ params }: { params: Promise<{ id: st
           <button className="btn btn-sm btn-primary" onClick={shareLink}>Send link</button>
           {/* A void invoice's link no longer opens, so there is nothing to email. */}
           {invoice.status !== 'void' && (
-            // A real link, not a script: the mail app opens from a plain tap.
-            <a
-              className="btn btn-sm"
-              href={email.href}
-              onClick={() => {
+            // Opens the mail app, or Gmail on a device set to (EmailHandoff).
+            <EmailButton
+              email={email}
+              from={doc.business.email}
+              onTap={() => {
                 setEmailOpened(true)
-                // Send link marks a draft sent once the share goes, but a
-                // mailto: can't report whether the email went. So the tap
-                // marks it sent, as the estimate's Email button does, and
-                // the card below offers Undo. Opening a mailto: doesn't
-                // unload the page, so this save finishes while the mail app
+                // Send link marks a draft sent once the share goes, but
+                // neither a mailto: nor a Gmail tab can report whether the
+                // email went. So the tap marks it sent, as the estimate's
+                // Email button does, and the card below offers Undo. Neither
+                // unloads the page, so this save finishes while the email
                 // opens.
                 if (invoice.status === 'draft') {
                   setEmailMarkedSent({ prevSentAt: invoice.sent_at })
@@ -413,9 +414,7 @@ export default function InvoiceDetailPage({ params }: { params: Promise<{ id: st
                   setEmailMarkedSent(null)
                 }
               }}
-            >
-              Email
-            </a>
+            />
           )}
           <button className="btn btn-sm" onClick={() => window.print()}>Print</button>
           {invoice.status === 'paid' && settings?.google_review_url && (
@@ -773,45 +772,39 @@ export default function InvoiceDetailPage({ params }: { params: Promise<{ id: st
           </div>
         )}
         {shareMsg && <p className="text-sm" style={{ color: 'var(--green)' }}>{shareMsg}</p>}
-        {emailOpened && (emailMarkedSent || !email.to) && (
-          <div className="card space-y-2" role="status">
-            {!email.to && (
-              <p className="text-sm" style={{ color: 'var(--orange)' }}>
-                No email on file for {invoice.customer_name || 'this customer'}. Type it into the To line, and add it
-                to their page for next time.
-              </p>
+        {/* After every Email tap: a page cannot tell whether a mail app opened,
+            so the ways that need none are always on offer (EmailHandoff). */}
+        {emailOpened && (
+          <EmailCard
+            email={email}
+            from={doc.business.email}
+            what="invoice"
+            customerName={invoice.customer_name}
+            onClose={() => {
+              setEmailOpened(false)
+              setEmailMarkedSent(null)
+            }}
+          >
+            {emailMarkedSent && invoice.status === 'sent' && (
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-sm">
+                  Marked as sent, so this is now {invoice.customer_name.split(/\s+/)[0] || 'the customer'}&apos;s copy
+                  and stays as it is. Didn’t send the email?
+                </span>
+                <button
+                  className="btn btn-sm"
+                  onClick={async () => {
+                    const prevSentAt = emailMarkedSent.prevSentAt
+                    setEmailOpened(false)
+                    setEmailMarkedSent(null)
+                    await patch({ status: 'draft', sent_at: prevSentAt })
+                  }}
+                >
+                  Undo
+                </button>
+              </div>
             )}
-            <div className="flex flex-wrap items-center gap-2">
-              {emailMarkedSent && invoice.status === 'sent' && (
-                <>
-                  <span className="text-sm">
-                    Marked as sent, so this is now {invoice.customer_name.split(/\s+/)[0] || 'the customer'}&apos;s
-                    copy and stays as it is. Didn’t send the email?
-                  </span>
-                  <button
-                    className="btn btn-sm"
-                    onClick={async () => {
-                      const prevSentAt = emailMarkedSent.prevSentAt
-                      setEmailOpened(false)
-                      setEmailMarkedSent(null)
-                      await patch({ status: 'draft', sent_at: prevSentAt })
-                    }}
-                  >
-                    Undo
-                  </button>
-                </>
-              )}
-              <button
-                className="btn btn-sm"
-                onClick={() => {
-                  setEmailOpened(false)
-                  setEmailMarkedSent(null)
-                }}
-              >
-                OK
-              </button>
-            </div>
-          </div>
+          </EmailCard>
         )}
         <p className="text-xs" style={{ color: 'var(--text3)' }}>
           {invoice.status === 'draft' ? (
