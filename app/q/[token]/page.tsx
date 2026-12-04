@@ -7,7 +7,7 @@ import { useDocumentTitle } from '@/lib/title'
 import { formatCents } from '@/lib/money'
 import { supabase } from '@/lib/supabase'
 import { depositForRule } from '@/lib/billing'
-import { useCheckoutReturn } from '@/lib/checkout-return'
+import { returnWords, useCheckoutReturn, usePageRestored } from '@/lib/checkout-return'
 import { checkoutHeaders, useCardOffer } from '@/lib/card-offer'
 import CardTestNote from '@/components/public/CardTestNote'
 import SharedPhotos from '@/components/public/SharedPhotos'
@@ -95,6 +95,8 @@ export default function PublicQuotePage({ params }: { params: Promise<{ token: s
   // Back from Stripe: confirm with Stripe directly, then let the figures
   // catch up. Never show "Pay deposit" again over money that already moved.
   const checkoutReturn = useCheckoutReturn({ token, kind: 'quote', flag: 'deposit', reload: load })
+  // Swiped back from Stripe's page: the button is live again.
+  usePageRestored(() => setPaying(false))
 
   async function payDeposit() {
     setPaying(true)
@@ -105,8 +107,12 @@ export default function PublicQuotePage({ params }: { params: Promise<{ token: s
         headers: await checkoutHeaders(cardOffer),
         body: JSON.stringify({ quoteToken: token }),
       })
-      const body = await res.json()
-      if (!res.ok || !body.url) throw new Error(body.error || 'Could not start checkout')
+      // An answer that is not JSON (a server fault page) is a failure too, in
+      // plain words rather than a parser's.
+      const body = await res.json().catch(() => null)
+      if (!res.ok || !body?.url) {
+        throw new Error(body?.error || 'The card checkout could not be opened. Please try again in a minute.')
+      }
       window.location.href = body.url
     } catch (e) {
       setPayError(e instanceof Error ? e.message : String(e))
@@ -367,9 +373,7 @@ export default function PublicQuotePage({ params }: { params: Promise<{ token: s
             <span className="label !mb-0">Deposit</span>
             {depositInFlight && (depositOutstanding > 0 || depositDue <= 0) ? (
               <p className="text-sm" style={{ color: 'var(--green)' }}>
-                {checkoutReturn === 'processing'
-                  ? 'Your payment is processing — this page will update once it clears.'
-                  : '✓ Payment received — recording it now…'}
+                {returnWords(checkoutReturn, 'deposit', paper.quoteLower)}
               </p>
             ) : depositOutstanding <= 0 ? (
               <p className="text-sm" style={{ color: 'var(--green)' }}>

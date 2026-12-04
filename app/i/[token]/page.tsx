@@ -6,7 +6,7 @@ import { formatCents } from '@/lib/money'
 import { BRAND_NAME } from '@/lib/brand'
 import { useDocumentTitle } from '@/lib/title'
 import { supabase } from '@/lib/supabase'
-import { useCheckoutReturn } from '@/lib/checkout-return'
+import { returnWords, useCheckoutReturn, usePageRestored } from '@/lib/checkout-return'
 import { checkoutHeaders, useCardOffer } from '@/lib/card-offer'
 import { tipOfPick, type TipPick } from '@/lib/card-tip'
 import CardTestNote from '@/components/public/CardTestNote'
@@ -98,6 +98,9 @@ export default function PublicInvoicePage({ params }: { params: Promise<{ token:
   // confirmed) means money is moving or has moved — 'recorded' included, which
   // is the normal instant-card outcome. Keep the pay button hidden throughout.
   const paymentInFlight = checkoutReturn !== 'idle' && checkoutReturn !== 'none'
+  // Swiped back from Stripe's page: the button is live again, not left on
+  // "Opening secure checkout…".
+  usePageRestored(() => setPaying(false))
 
   // The tip as it would be charged, or why the typed amount cannot be.
   const tip = tipOfPick(tipPick)
@@ -115,8 +118,12 @@ export default function PublicInvoicePage({ params }: { params: Promise<{ token:
         // invoice. The tip is the one figure that is the customer's to name.
         body: JSON.stringify(tipCents > 0 ? { token, tipCents } : { token }),
       })
-      const body = await res.json()
-      if (!res.ok || !body.url) throw new Error(body.error || 'Could not start checkout')
+      // An answer that is not JSON (a server fault page) is a failure too, in
+      // plain words rather than a parser's.
+      const body = await res.json().catch(() => null)
+      if (!res.ok || !body?.url) {
+        throw new Error(body?.error || 'The card checkout could not be opened. Please try again in a minute.')
+      }
       window.location.href = body.url
     } catch (e) {
       setPayError(e instanceof Error ? e.message : String(e))
@@ -188,10 +195,10 @@ export default function PublicInvoicePage({ params }: { params: Promise<{ token:
           className="no-print px-4 py-3 text-center font-semibold"
           style={{ background: 'rgba(92,168,222,0.14)', color: '#1f4f73' }}
         >
-          {checkoutReturn === 'processing'
-            ? 'Your payment is processing — this page will update once it clears.'
-            : '✓ Payment received — thank you. This page will update in a moment.'}
-          {checkoutReturn !== 'processing' && tipThanks != null && ` Your ${formatCents(tipThanks)} tip was received too.`}
+          {returnWords(checkoutReturn, 'payment', 'invoice')}
+          {(checkoutReturn === 'paid' || checkoutReturn === 'recorded') &&
+            tipThanks != null &&
+            ` Your ${formatCents(tipThanks)} tip was received too.`}
         </div>
       )}
       {checkoutReturn === 'none' && invoice.status !== 'paid' && (

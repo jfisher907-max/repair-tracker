@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { after } from 'next/server'
 import { createClient } from '@supabase/supabase-js'
 import {
   cardPaymentsConfigured,
@@ -9,6 +10,7 @@ import {
   publicBaseUrl,
   stripeClient,
 } from '@/lib/payments-server'
+import { expireOtherCheckouts, jobBlocksPayment, type CardDoc } from '@/lib/card-guard'
 import { TIP_LINE_DESCRIPTION, TIP_LINE_NAME, TIP_METADATA_KEY, parseTipCents } from '@/lib/card-tip'
 import { PAPER, lineOf } from '@/lib/service-line'
 
@@ -51,7 +53,10 @@ const SESSION_TTL_SECONDS = 30 * 60
  */
 export async function POST(request: Request) {
   if (!cardPaymentsConfigured()) return missingConfig()
-  if (!cardPaymentsOffered()) {
+  // True for the owner's rehearsal on test keys: the one caller who is shown
+  // Stripe's own words when it refuses.
+  const ownerTest = !cardPaymentsOffered()
+  if (ownerTest) {
     const signedIn = cardPaymentsOwnerTest() && !!request.headers.get('authorization')
     if (!signedIn) {
       return Response.json({ error: 'card payments are not available right now' }, { status: 503 })
@@ -139,6 +144,13 @@ export async function POST(request: Request) {
     if (outstanding < MIN_CHARGE) {
       return Response.json({ error: 'the remaining deposit is too small to pay by card' }, { status: 409 })
     }
+    // The estimate's own figures are fine; its JOB may not be (lib/card-guard).
+    if (await jobBlocksPayment({ kind: 'quote', token: quoteToken })) {
+      return Response.json(
+        { error: `the shop needs to finish setting this ${paper.quoteLower} up before a deposit can be taken` },
+        { status: 409 },
+      )
+    }
     amount = outstanding
     name = `Deposit — ${paper.quote} ${quote.quote_number}`
     description = quote.title?.slice(0, 300) || undefined
@@ -176,6 +188,13 @@ export async function POST(request: Request) {
     if (balance < MIN_CHARGE) {
       return Response.json({ error: 'balance is too small to pay by card' }, { status: 409 })
     }
+    // A deleted job's invoice link still opens. It takes no card payment.
+    if (await jobBlocksPayment({ kind: 'invoice', token })) {
+      return Response.json(
+        { error: 'This invoice cannot be paid online. Please contact the shop.' },
+        { status: 409 },
+      )
+    }
     amount = balance
     name = `Invoice ${invoice.invoice_number}`
     description = invoice.job_title?.slice(0, 300) || undefined
@@ -208,8 +227,10 @@ export async function POST(request: Request) {
   // echoes an allowlisted Origin, so the same document opened from the custom
   // domain and the vercel.app link differ). A
   // genuine same-page double-click sends identical params → same key → Stripe
-  // returns the same session; only the truly-different cases fork.
-  const keyMaterial = JSON.stringify({ idempotencyKey, name, description, amount, tip, successUrl, cancelUrl, bucket })
+  // returns the same session; only the truly-different cases fork. The
+  // metadata is in there too: an estimate approved again inside the same
+  // half-hour carries a new approved_at, which is a changed param.
+  const keyMaterial = JSON.stringify({ idempotencyKey, name, description, amount, tip, successUrl, cancelUrl, bucket, metadata })
   idempotencyKey = `${idempotencyKey}_${createHash('sha256').update(keyMaterial).digest('hex').slice(0, 24)}`
 
   try {
@@ -219,6 +240,9 @@ export async function POST(request: Request) {
         // Card family only (includes Apple Pay / Google Pay / Link): keeps
         // settlement synchronous, so the customer sees the result on return.
         payment_method_types: ['card'],
+        // Always dollars. Stripe can otherwise offer a visitor whose phone
+        // reads as abroad their own currency, and the recorder takes only USD.
+        adaptive_pricing: { enabled: false },
         line_items: [
           {
             quantity: 1,
@@ -255,10 +279,24 @@ export async function POST(request: Request) {
       { idempotencyKey },
     )
     if (!session.url) throw new Error('Stripe returned no checkout URL')
+    // One open checkout per document: close the earlier ones once the customer
+    // has their answer (lib/card-guard). A repeat tap gets this same session
+    // back, and it is the one left open.
+    const doc: CardDoc = quoteToken ? { kind: 'quote', token: quoteToken } : { kind: 'invoice', token }
+    const opened = session.id
+    after(() => expireOtherCheckouts(stripe, opened, doc))
     return Response.json({ url: session.url })
   } catch (e) {
+    // Stripe's own words can name a key, a permission and the account. They go
+    // to the log and to the owner's rehearsal. A customer gets plain words.
+    const refusal = e instanceof Error ? e.message : String(e)
+    console.error(`[card] could not open a checkout: ${refusal}`)
     return Response.json(
-      { error: e instanceof Error ? e.message : 'could not start checkout' },
+      {
+        error: ownerTest
+          ? `Stripe would not open the checkout: ${refusal}`
+          : 'The card checkout could not be opened. Please try again in a minute, or contact the shop.',
+      },
       { status: 502 },
     )
   }

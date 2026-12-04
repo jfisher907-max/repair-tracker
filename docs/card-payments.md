@@ -35,12 +35,27 @@ The service-role key is what lets the webhook write a payment when nobody is
 signed in. It is powerful — treat it like the key to the database, because it
 is one.
 
-A restricted key is the safer live key: it can do only what the app does. The
-app creates and reads Checkout Sessions and reads the PaymentIntent with its
-charge and balance transaction (for the fee). A key without the last of those
-still takes payments; the fee is then not booked. Check the permission names
-against Stripe's own list when the key is made. Stripe shows a live secret key
+A restricted key is the safer live key: it can do only what the app does. Make
+it with **Create restricted key** → "Powering an integration you built" →
+"Choose your own", and set exactly these four rows, leaving every other row on
+None:
+
+| Row in Stripe | Level | What the app uses it for |
+|---|---|---|
+| Checkout Sessions | Write | opening a checkout, reading it back on the customer's return, and closing the earlier open ones for the same document |
+| PaymentIntents | Read | finding the charge behind a paid checkout |
+| Charges | Read | the charge itself, for the fee |
+| Balance | Read | the fee Stripe took (the charge's balance transaction) |
+
+This list was proven on a restricted test key on 2026-12-04: checkout, payment,
+tip and fee all recorded. A key missing either of the last two still takes
+payments; the fee is then silently not booked. Stripe shows a live secret key
 once.
+
+The key and the webhook destination (step 3) must come from the **same Stripe
+account**, and when testing from the same sandbox. A key from one and a signing
+secret from another opens the checkout, but the webhook's report fails its
+signature check, and only the customer's return page records the payment.
 
 ## 3. Point Stripe at the webhook
 
@@ -76,10 +91,19 @@ the ledger like any other. Use a test customer and delete the rows afterward.
 
 ## 5. Go live
 
-Put the live key and the live webhook secret in Vercel, redeploy, then set
-`CARD_PAYMENTS_PAUSED` to `false` in `lib/payments-server.ts` and ship it.
-Settings → Card payments reads "Live" and every unpaid invoice link shows the
-button.
+In the Stripe account's **live** mode, make a webhook destination exactly as in
+step 3 and a restricted key with the four rows from step 2. Put the live key
+and the live signing secret in Vercel and redeploy. The site then reads "Live"
+and still offers customers nothing, because the pause is on.
+
+Then set `CARD_PAYMENTS_PAUSED` to `false` in `lib/payments-server.ts` and ship
+it. Settings → Card payments reads "Live" and every unpaid invoice link shows
+the button.
+
+The first real payment is the first time the live key and the live signing
+secret are used: Stripe does not allow a live test with a real card. Read the
+ledger after it. A payment, a fee, and (if one was added) a tip, written a
+second or two before the customer's page came back, means both are right.
 
 ## Tips
 
@@ -133,11 +157,57 @@ rule — *Parts*, *50%*, or a custom dollar amount — and it rides along:
 - The payment is written to the ledger as a normal `card` payment, exactly as
   if it had been entered by hand, and the job and invoice statuses follow.
 - Stripe deposits **net** of its fee, so the fee is booked automatically as a
-  "Software & fees" expense from Stripe. The ledger stays on gross, so the
+  "Payment fees" expense from Stripe. The ledger stays on gross, so the
   reports remain honest.
+- Stripe reports a payment a moment before it has worked out its own fee, so
+  the webhook usually records the payment with no fee. It then looks again
+  after it has answered Stripe, about 3 and 8 seconds later
+  (`bookFeeWhenReady`), and books the fee when it is there. The customer's
+  return page does the same if it was the first to record the payment. Before
+  this, the fee was booked only when the customer's browser made it back to
+  the invoice. If Stripe still has no fee after the second look, the payment
+  stands and the fee row is missing: add it by hand under Expenses.
 - Webhook retries are idempotent: the payment carries Stripe's PaymentIntent
   id in `payments.external_ref`, which is unique, so the same money cannot
   post twice.
+
+## When something goes wrong (`lib/card-guard.ts`)
+
+The owner is emailed, through the same Resend setup as the request alerts
+(`RESEND_API_KEY`, `OWNER_NOTIFY_EMAIL`), in two cases. Both emails come from
+the webhook only, the one route nobody but Stripe can reach.
+
+- **"Card payment NOT recorded"**: Stripe took the money and the write to the
+  job was refused (the database was down, the invoice no longer exists). Stripe
+  resends its report for about three days and each one is tried again, so most
+  causes clear themselves; the email goes out each time a try fails. Do not
+  enter the payment by hand while retries are still coming: a hand entry and a
+  late retry together post it twice.
+- **"Card payment needs a look"**: the payment was recorded, and it landed
+  somewhere odd: the invoice is now paid over its total (the email gives the
+  figure), the invoice had been voided, the job is deleted, or a deposit was
+  already covered. Nothing is changed or refunded automatically.
+
+Two things keep a customer from paying the same bill twice:
+
+- Opening a checkout closes every earlier open checkout for the same invoice
+  or estimate. A checkout otherwise stays payable for 60 to 90 minutes, which
+  is how a customer who backed out to change the tip, or two people holding
+  the same link, could pay twice.
+- If Stripe says a payment went through and the page has not seen it recorded,
+  the browser remembers that checkout and asks about it again on the next
+  visit. A reload re-checks (and tries the write again) and does not draw the
+  pay button. The page says the payment went through and asks them not to pay
+  again.
+
+A checkout is not opened at all for an invoice whose job has been deleted, or
+for a deposit on an extra-work estimate whose job is finished and which has
+not yet been moved to its own job ("Start a new job"). The checkout is always
+in dollars: Stripe's Adaptive Pricing is switched off on every session.
+
+When Stripe refuses to open a checkout, the customer reads plain words and
+Stripe's own message goes to the server log (`[card] ...` lines). Only the
+owner's rehearsal on test keys is shown Stripe's message itself.
 
 ## What is deliberately NOT possible
 
@@ -163,4 +233,14 @@ rule — *Parts*, *50%*, or a custom dollar amount — and it rides along:
 ## Not handled
 
 - A refund or a dispute made in Stripe does not come back into the app. Record
-  it by hand on the job.
+  it by hand on the job: refund in Stripe first, then delete that payment on
+  the job. Do not use "Resend" on that payment's webhook event in Stripe
+  afterwards: with its row gone, the event would post the payment again.
+- An extra-work estimate with a deposit, written against a job that is
+  finished and paid in full, shows the customer "Deposit received" before
+  anything was paid, until the owner taps "Start a new job". The card checkout
+  refuses it (above); the wording is `quote_deposit_outstanding_cents`, which
+  caps the deposit at what the old job still owes, and needs a migration.
+- The two public routes (`/api/pay/session`, `/api/pay/session-state`) are not
+  rate-limited. Someone holding an invoice link can open checkouts over and
+  over; each one closes the last, and no money moves.

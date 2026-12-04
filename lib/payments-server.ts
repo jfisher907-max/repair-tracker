@@ -84,7 +84,9 @@ export function stripeClient(): Stripe | null {
  * There is no signed-in user on that path, and the invoice/quote token in the
  * URL is shared with the customer, so the write cannot be granted to anon —
  * it would let anyone holding a link mark their own invoice paid. Access is
- * narrowed further by only ever calling the record_* functions with it.
+ * narrowed further by only ever WRITING through the record_* functions with
+ * it. Its other use is lib/card-guard, which only reads: the job behind a
+ * document before a checkout opens, and a payment after it has been recorded.
  */
 export function serviceClient() {
   const key = process.env.SUPABASE_SERVICE_ROLE_KEY
@@ -125,8 +127,30 @@ export function publicBaseUrl(request: Request): string {
 }
 
 export type RecordResult =
-  | { ok: true; duplicate: boolean; jobId: string | null; flagged?: boolean }
+  | {
+      ok: true
+      duplicate: boolean
+      jobId: string | null
+      flagged?: boolean
+      /** Whether Stripe had a fee figure for this charge when this call looked.
+       *  Usually false on the first record of a payment: see bookFeeWhenReady. */
+      feeKnown: boolean
+    }
   | { ok: false; error: string; retry: boolean }
+
+function paymentIntentIdOf(session: Stripe.Checkout.Session): string | undefined {
+  return typeof session.payment_intent === 'string'
+    ? session.payment_intent
+    : session.payment_intent?.id
+}
+
+/**
+ * The reference a recorded payment carries in the ledger (payments, tips and
+ * the fee expense all share it): Stripe's PaymentIntent id.
+ */
+export function externalRefOf(session: Stripe.Checkout.Session): string {
+  return paymentIntentIdOf(session) ?? `cs_${session.id}`
+}
 
 /**
  * Record a completed Checkout Session in the ledger. Shared by the webhook
@@ -153,11 +177,8 @@ export async function recordCheckoutSession(
     return { ok: false, error: 'missing document reference', retry: false }
   }
 
-  const paymentIntentId =
-    typeof session.payment_intent === 'string'
-      ? session.payment_intent
-      : session.payment_intent?.id
-  const externalRef = paymentIntentId ?? `cs_${session.id}`
+  const paymentIntentId = paymentIntentIdOf(session)
+  const externalRef = externalRefOf(session)
 
   // Stripe deposits net of its fee, so the fee is booked as an expense and
   // the ledger stays on gross. Best effort — never blocks the payment.
@@ -240,5 +261,42 @@ export async function recordCheckoutSession(
     duplicate: result.duplicate === true,
     jobId: result.job_id ?? null,
     flagged: result.flagged === true,
+    feeKnown: feeCents !== null,
   }
+}
+
+/**
+ * How long to wait before each later look for Stripe's fee, in milliseconds:
+ * about 3 and 8 seconds after the payment was recorded.
+ */
+export const FEE_LATER_WAITS_MS: readonly number[] = [3000, 5000]
+
+/**
+ * Stripe reports a payment as settled a moment before it has worked out its
+ * own fee, so the first record of a payment usually carries none. Measured on
+ * 2026-12-04, twice: the webhook's call found no fee, and the customer's
+ * return page found it 2.8 seconds later. The fee was therefore booked only
+ * when the customer's browser made it back to the invoice.
+ *
+ * This looks again and runs the same recorder. The payment is already in the
+ * ledger by then, so the one thing a later call can add is the fee
+ * (book_stripe_fee, once per charge). It is bounded, it is best effort, and it
+ * never changes the payment. Call it from `after()` so the caller's response
+ * has already gone out.
+ */
+export async function bookFeeWhenReady(
+  stripe: Stripe,
+  session: Stripe.Checkout.Session,
+  waitsMs: readonly number[] = FEE_LATER_WAITS_MS,
+): Promise<boolean> {
+  for (const ms of waitsMs) {
+    await new Promise((resolve) => setTimeout(resolve, ms))
+    try {
+      const again = await recordCheckoutSession(stripe, session)
+      if (again.ok && again.feeKnown) return true
+    } catch {
+      // The payment is recorded either way; only the fee row is at stake.
+    }
+  }
+  return false
 }

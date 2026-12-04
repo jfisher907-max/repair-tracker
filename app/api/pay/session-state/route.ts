@@ -1,8 +1,11 @@
-import { recordCheckoutSession, stripeClient } from '@/lib/payments-server'
+import { after } from 'next/server'
+import { bookFeeWhenReady, externalRefOf, recordCheckoutSession, stripeClient } from '@/lib/payments-server'
 import { tipFromMetadata } from '@/lib/card-tip'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
+/** Room for the later look at Stripe's fee, as in the webhook. */
+export const maxDuration = 30
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const SESSION_ID = /^cs_(test|live)_[A-Za-z0-9]+$/
@@ -50,6 +53,16 @@ export async function GET(request: Request) {
   if (session.payment_status === 'paid') {
     const result = await recordCheckoutSession(stripe, session)
     recorded = result.ok
+    // The page is told only "not recorded yet". The reason goes to the log; the
+    // owner's email about it comes from the webhook, which fails the same way.
+    if (!result.ok) console.error(`[card] return page could not record ${externalRefOf(session)}: ${result.error}`)
+    // When this call is the FIRST to record the payment (the webhook has not
+    // arrived) and Stripe had no fee yet, look again shortly. Only then: a
+    // repeat visit finds the payment already there and schedules nothing, so
+    // this public route cannot be made to queue work over and over.
+    if (result.ok && !result.duplicate && !result.feeKnown) {
+      after(() => bookFeeWhenReady(stripe, session))
+    }
   }
 
   return Response.json({
