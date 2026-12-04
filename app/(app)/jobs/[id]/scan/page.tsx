@@ -20,6 +20,7 @@ import {
   type RowKind,
   type Slot,
 } from '@/lib/receipt-match'
+import { coreCountWords, coresLeftOut, coresLeftOutNote } from '@/lib/receipt-balance'
 import type { ExtractionResult } from '@/lib/types'
 
 /* Where a receipt row goes on Save (COST_ONLY / BILLED / UNSET, or an awaiting
@@ -323,6 +324,32 @@ export default function ScanReceiptPage({
   const hasTaxRow = taxRowIdx.length > 0
   const mismatch = printedTotalCents == null ? hasTaxRow : !balanced || hasTaxRow
 
+  /**
+   * Some papers list a core beside the part and leave it out of their total
+   * (lib/receipt-balance: an O'Reilly order confirmation does). The lines are
+   * then over by exactly the cores, and that is the paper's own arithmetic,
+   * not a line to fix: the screen says so, and Save keeps the reason itself.
+   * Never while a tax row is waiting to be moved; that comes first.
+   */
+  const coresOut = useMemo(
+    () =>
+      hasTaxRow
+        ? null
+        : coresLeftOut(
+            rows.flatMap((r, index) => {
+              // The same rows, counted the same way, as runningTotalCents.
+              if (!r.description.trim()) return []
+              const qty = rowQty(r.qty)
+              if (!Number.isFinite(qty) || qty <= 0) return []
+              const cents = Math.round(qty * (parseMoney(r.unit_cost) ?? 0))
+              return [{ index, description: r.description, qty, cents }]
+            }),
+            taxCents,
+            printedTotalCents,
+          ),
+    [rows, taxCents, printedTotalCents, hasTaxRow],
+  )
+
   /** Juneau charges 5%. A remainder far past that is a missed line, a typo, or
    *  a credit slip — not tax, and banking it invents cost that never left. */
   const MAX_PLAUSIBLE_TAX_BP = 1500
@@ -361,7 +388,7 @@ export default function ScanReceiptPage({
     }
   }, [rows, slotById])
 
-  const needsNote = !balanced
+  const needsNote = !balanced && !coresOut
   /** Rows that still have to say where they go — guessing bills a part twice. */
   const unplacedRows = rows.filter((r) => r.description.trim() && r.target === UNSET).length
   /** A blank cost is not "$0". Saved as one it clears "awaiting cost" and the
@@ -560,7 +587,11 @@ export default function ScanReceiptPage({
       receipt_total_cents: printedTotalCents,
       tax_cents: taxCents,
       extraction_status: extracted ? 'extracted' : 'manual',
-      balance_note: balanced ? null : balanceNote.trim() || null,
+      balance_note: balanced
+        ? null
+        : coresOut
+          ? coresLeftOutNote(coresOut)
+          : balanceNote.trim() || null,
       po_ref: poRef.trim() || null,
       vendor_invoice_no: ticketNo.trim() || null,
     }
@@ -926,18 +957,26 @@ export default function ScanReceiptPage({
                 className="flex items-center justify-between rounded-lg px-3 py-2"
                 role="status"
                 style={{
-                  background: mismatch ? 'var(--status-stop-bg)' : 'var(--bg2)',
-                  color: mismatch
-                    ? 'var(--status-stop-fg)'
-                    : printedTotalCents == null
-                      ? 'var(--text2)'
-                      : 'var(--green)',
+                  background: coresOut
+                    ? 'var(--status-wait-bg)'
+                    : mismatch
+                      ? 'var(--status-stop-bg)'
+                      : 'var(--bg2)',
+                  color: coresOut
+                    ? 'var(--status-wait-fg)'
+                    : mismatch
+                      ? 'var(--status-stop-fg)'
+                      : printedTotalCents == null
+                        ? 'var(--text2)'
+                        : 'var(--green)',
                 }}
               >
                 <span className="text-sm font-semibold">
                   {printedTotalCents == null
                     ? 'Parts + tax'
-                    : `Parts + tax ${mismatch ? '≠' : '='} printed total`}
+                    : coresOut
+                      ? 'Total leaves out the cores'
+                      : `Parts + tax ${mismatch ? '≠' : '='} printed total`}
                 </span>
                 <span className="money font-bold">
                   {formatCents(accountedCents)}
@@ -980,7 +1019,29 @@ export default function ScanReceiptPage({
                   </p>
                 )
               )}
-              {!hasTaxRow && !balanced && printedTotalCents != null && unaccountedCents < 0 && (
+              {coresOut && (
+                <div className="space-y-2">
+                  <p className="text-xs" style={{ color: 'var(--status-wait-fg)' }}>
+                    The lines come to {formatCents(coresOut.cents)} more than the printed total,
+                    and that is exactly the {coreCountWords(coresOut.count)}. This paper lists a
+                    core beside the part and leaves it out of its total, as an O’Reilly order
+                    confirmation does. Saving keeps {coresOut.count === 1 ? 'it' : 'them'} on your
+                    books as money to get back when the old{' '}
+                    {coresOut.count === 1 ? 'part goes' : 'parts go'} back.
+                  </p>
+                  <button
+                    type="button"
+                    className="btn btn-sm w-full"
+                    onClick={() => setRows(rows.filter((_, i) => !coresOut.rows.includes(i)))}
+                  >
+                    No core was charged? Remove{' '}
+                    {coresOut.rows.length === 1
+                      ? 'the core line'
+                      : `the ${coresOut.rows.length} core lines`}
+                  </button>
+                </div>
+              )}
+              {!hasTaxRow && !balanced && !coresOut && printedTotalCents != null && unaccountedCents < 0 && (
                 <p className="text-xs" style={{ color: 'var(--status-stop-fg)' }}>
                   {formatCents(-unaccountedCents)} over the printed total — check a line amount or
                   the tax figure.
