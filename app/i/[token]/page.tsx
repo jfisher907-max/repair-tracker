@@ -7,7 +7,11 @@ import { BRAND_NAME } from '@/lib/brand'
 import { useDocumentTitle } from '@/lib/title'
 import { supabase } from '@/lib/supabase'
 import { useCheckoutReturn } from '@/lib/checkout-return'
+import { checkoutHeaders, useCardOffer } from '@/lib/card-offer'
+import { tipOfPick, type TipPick } from '@/lib/card-tip'
+import CardTestNote from '@/components/public/CardTestNote'
 import SharedPhotos from '@/components/public/SharedPhotos'
+import TipPicker from '@/components/public/TipPicker'
 import { lineOf, marksOf, type AircraftSnapshot, type ServiceLine } from '@/lib/service-line'
 import type { AuthorizationEntry, DocLine } from '@/lib/types'
 
@@ -56,7 +60,13 @@ export default function PublicInvoicePage({ params }: { params: Promise<{ token:
   const { token } = use(params)
   const [invoice, setInvoice] = useState<PublicInvoice | null | 'missing'>(null)
 
-  const [cardEnabled, setCardEnabled] = useState(false)
+  /** 'live' for every visitor on live keys; 'test' only in the owner's own
+   *  signed-in browser while the site is on Stripe's test keys. */
+  const cardOffer = useCardOffer()
+  /** The tip the customer chose. Starts on none and never moves by itself. */
+  const [tipPick, setTipPick] = useState<TipPick>({ kind: 'none' })
+  /** The tip on the payment they just came back from, to thank them for it. */
+  const [tipThanks, setTipThanks] = useState<number | null>(null)
   /** The job's pre-buy report link, when it has a final, shared one (0067). */
   const [reportToken, setReportToken] = useState<string | null>(null)
   const [paying, setPaying] = useState(false)
@@ -79,31 +89,31 @@ export default function PublicInvoicePage({ params }: { params: Promise<{ token:
     })
   }, [token])
 
-  useEffect(() => {
-    fetch('/api/pay/status')
-      .then((r) => r.json())
-      .then((b) => setCardEnabled(!!b.enabled))
-      .catch(() => {})
-  }, [])
-
   // Back from Checkout: confirm with Stripe directly (the webhook can land
   // a beat after the customer does), then let the balance catch up. While
   // that is in flight the pay button stays hidden — never offer a second
   // charge over money that already moved.
-  const checkoutReturn = useCheckoutReturn({ token, kind: 'invoice', flag: 'paid', reload })
+  const checkoutReturn = useCheckoutReturn({ token, kind: 'invoice', flag: 'paid', reload, onTip: setTipThanks })
   // Anything other than idle (never came back) or none (backed out / not
   // confirmed) means money is moving or has moved — 'recorded' included, which
   // is the normal instant-card outcome. Keep the pay button hidden throughout.
   const paymentInFlight = checkoutReturn !== 'idle' && checkoutReturn !== 'none'
 
+  // The tip as it would be charged, or why the typed amount cannot be.
+  const tip = tipOfPick(tipPick)
+  const tipCents = tip.ok ? tip.cents : 0
+
   async function payByCard() {
+    if (!tip.ok) return
     setPaying(true)
     setPayError(null)
     try {
       const res = await fetch('/api/pay/session', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token }),
+        headers: await checkoutHeaders(cardOffer),
+        // The bill's amount is never sent: the server reads it from the
+        // invoice. The tip is the one figure that is the customer's to name.
+        body: JSON.stringify(tipCents > 0 ? { token, tipCents } : { token }),
       })
       const body = await res.json()
       if (!res.ok || !body.url) throw new Error(body.error || 'Could not start checkout')
@@ -170,6 +180,7 @@ export default function PublicInvoicePage({ params }: { params: Promise<{ token:
           style={{ background: 'rgba(76,217,123,0.16)', color: '#0f3d24' }}
         >
           ✓ This invoice has been paid — thank you!
+          {tipThanks != null && ` Your ${formatCents(tipThanks)} tip was received too.`}
         </div>
       )}
       {paymentInFlight && invoice.status !== 'paid' && (
@@ -180,6 +191,7 @@ export default function PublicInvoicePage({ params }: { params: Promise<{ token:
           {checkoutReturn === 'processing'
             ? 'Your payment is processing — this page will update once it clears.'
             : '✓ Payment received — thank you. This page will update in a moment.'}
+          {checkoutReturn !== 'processing' && tipThanks != null && ` Your ${formatCents(tipThanks)} tip was received too.`}
         </div>
       )}
       {checkoutReturn === 'none' && invoice.status !== 'paid' && (
@@ -190,15 +202,25 @@ export default function PublicInvoicePage({ params }: { params: Promise<{ token:
           No charge was made.
         </div>
       )}
-      {cardEnabled && !paymentInFlight && invoice.status !== 'paid' && invoice.status !== 'void' && balanceCents > 0 && (
-        <div className="no-print flex flex-col items-center gap-2 px-4 py-4" style={{ background: '#0b0e13' }}>
+      {cardOffer !== 'off' && !paymentInFlight && invoice.status !== 'paid' && invoice.status !== 'void' && balanceCents > 0 && (
+        <div className="no-print flex flex-col items-center gap-3 px-4 py-4" style={{ background: '#0b0e13' }}>
+          {cardOffer === 'test' && <CardTestNote paper="invoice" />}
+          <TipPicker pick={tipPick} onPick={setTipPick} error={tip.ok ? null : tip.error} disabled={paying} />
           <button
             className="btn btn-primary w-full max-w-sm !min-h-[48px] text-base"
-            disabled={paying}
+            disabled={paying || !tip.ok}
             onClick={payByCard}
           >
-            {paying ? 'Opening secure checkout…' : `Pay ${formatCents(balanceCents)} by card`}
+            {paying
+              ? 'Opening secure checkout…'
+              : `${cardOffer === 'test' ? 'Test: pay' : 'Pay'} ${formatCents(balanceCents + tipCents)} by card`}
           </button>
+          {tipCents > 0 && (
+            <span className="text-xs" style={{ color: '#c9cfdb' }}>
+              Invoice <b className="money">{formatCents(balanceCents)}</b> + tip{' '}
+              <b className="money">{formatCents(tipCents)}</b>
+            </span>
+          )}
           <span className="text-xs" style={{ color: '#8b94a7' }}>
             Secure payment by card — processed by Stripe.
           </span>

@@ -1,4 +1,5 @@
 import { recordCheckoutSession, stripeClient } from '@/lib/payments-server'
+import { tipFromMetadata } from '@/lib/card-tip'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -17,7 +18,9 @@ const SESSION_ID = /^cs_(test|live)_[A-Za-z0-9]+$/
  *
  * The session must belong to the document whose token the caller holds —
  * the session id alone (it appears in the redirect URL) opens nothing.
- * Exposes only status words, never amounts or keys.
+ * Exposes only status words and, once paid, the tip the customer themself
+ * chose (so the page can thank them for it) — never the bill's amounts, never
+ * keys.
  */
 export async function GET(request: Request) {
   const stripe = stripeClient()
@@ -54,5 +57,6 @@ export async function GET(request: Request) {
     status: session.status,
     payment_status: session.payment_status,
     recorded,
+    tip_cents: session.payment_status === 'paid' ? (tipFromMetadata(session.metadata) ?? 0) : 0,
   })
 }

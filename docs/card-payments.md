@@ -1,15 +1,25 @@
 # Turning on card payments
 
-The app already contains everything needed to take a card online; it stays
-completely dormant until the three keys below exist. With no keys, invoice
-links look and behave exactly as they do today.
+The app already contains everything needed to take a card online. Who is
+offered a card button depends on which Stripe keys the site holds:
+
+| Keys in Vercel | Customers | The owner, signed in on that device |
+|---|---|---|
+| none | no button | no button |
+| **test** keys | no button | a **Test: pay … by card** button with a note |
+| **live** keys, `CARD_PAYMENTS_PAUSED = true` | no button | no button |
+| **live** keys, pause off | **Pay … by card** | the same button customers get |
+
+Settings → **Card payments** says which of these the site is in.
 
 ## 1. Create the Stripe account
 
 <https://dashboard.stripe.com/register> — business details, SSN or EIN for a
-sole proprietorship, and the bank account payouts land in.
+sole proprietorship, and the bank account payouts land in. The public details
+(the name on a customer's card statement, 5 to 22 characters) are at
+<https://dashboard.stripe.com/settings/public>.
 
-## 2. Add three environment variables in Vercel
+## 2. Three environment variables in Vercel
 
 Vercel → the project → Settings → Environment Variables. All three are
 **server-side only — none may ever be given a `NEXT_PUBLIC_` prefix**, which
@@ -17,36 +27,77 @@ would publish them in the browser bundle.
 
 | Variable | Where it comes from |
 |---|---|
-| `STRIPE_SECRET_KEY` | Stripe → Developers → API keys → **Secret key** |
-| `STRIPE_WEBHOOK_SECRET` | created in step 3 |
+| `STRIPE_SECRET_KEY` | Stripe → Developers → API keys. Test: `sk_test_…`. Live: `sk_live_…`, or a restricted `rk_live_…` key (below) |
+| `STRIPE_WEBHOOK_SECRET` | the signing secret of the webhook destination, step 3 |
 | `SUPABASE_SERVICE_ROLE_KEY` | Supabase → Project Settings → API → `service_role` |
 
 The service-role key is what lets the webhook write a payment when nobody is
 signed in. It is powerful — treat it like the key to the database, because it
 is one.
 
+A restricted key is the safer live key: it can do only what the app does. The
+app creates and reads Checkout Sessions and reads the PaymentIntent with its
+charge and balance transaction (for the fee). A key without the last of those
+still takes payments; the fee is then not booked. Check the permission names
+against Stripe's own list when the key is made. Stripe shows a live secret key
+once.
+
 ## 3. Point Stripe at the webhook
 
-Stripe → Developers → Webhooks → **Add endpoint**
+Stripe → Developers → **Workbench** → **Webhooks** → create a destination.
+Test mode and live mode each have their own destination and their own signing
+secret.
 
 - URL: `https://wingsnthings.repair/api/pay/webhook`
 - Events: `checkout.session.completed` **and** `checkout.session.async_payment_succeeded`
+- Payload: **Snapshot**. Stripe suggests "Thin"; the app reads the session out
+  of the event itself, so a thin event records nothing.
 
-Copy the **Signing secret** it shows into `STRIPE_WEBHOOK_SECRET`, then
-redeploy so the new variables take effect.
+Copy the **Signing secret** into `STRIPE_WEBHOOK_SECRET`, then redeploy so the
+new variables take effect.
 
 The second event only matters if a delayed payment method is ever turned on;
-today the checkout is card-only and settles instantly, but subscribing to both
-now means nothing has to change later.
+today the checkout is card-only and settles instantly.
 
-## 4. Check it
+## 4. Rehearse on test keys
 
-Settings → **Card payments** should read "Live". Open any unpaid invoice link
-and a "Pay $X by card" button appears above the invoice.
+Stripe's agreement does not allow testing in live mode with a real card. The
+rehearsal is on test keys:
 
-Test with Stripe in **test mode** first: use test keys, and card number
-`4242 4242 4242 4242` with any future expiry and any CVC. Confirm the payment
-shows up on the job, then switch to live keys.
+1. Sign in to the app on the device.
+2. Open a **test** invoice's customer link on that same device. A "Test: pay
+   $X by card" button appears, with a note. Nobody who is not signed in as the
+   owner sees it, and the server refuses anyone else who asks.
+3. Pay with card `4242 4242 4242 4242`, any future expiry, any CVC.
+4. The payment (and a tip, if one was added) appears on the job.
+
+No real money moves, but **the rows are real**: a test payment is written to
+the ledger like any other. Use a test customer and delete the rows afterward.
+
+## 5. Go live
+
+Put the live key and the live webhook secret in Vercel, redeploy, then set
+`CARD_PAYMENTS_PAUSED` to `false` in `lib/payments-server.ts` and ship it.
+Settings → Card payments reads "Live" and every unpaid invoice link shows the
+button.
+
+## Tips
+
+On an invoice, above the card button, the customer may add a tip: No tip (the
+default), $10, $20, $50, or another amount up to $500.00. The page says the tip
+is optional and not part of the invoice; Stripe's page shows it as its own
+line, "Optional tip", with the same statement.
+
+- A tip is **never a payment**. The charge is split when it is recorded: the
+  invoice amount becomes a `card` payment on the job, and the tip becomes a row
+  in `tips` (method `card`, note "Added at card checkout"). It changes nothing
+  owed, is not part of the sale, and carries no sales tax.
+- The tip is the one amount the customer supplies. It is a whole number of
+  cents from 0 to 50,000; anything else is refused, never rounded.
+- The tip row carries the Stripe charge in `tips.external_ref` (unique), so a
+  retried webhook cannot post the tip twice.
+- Deposits take no tip.
+- Stripe's fee is taken on the whole charge, tip included.
 
 ## Deposits on approved quotes
 
@@ -88,33 +139,28 @@ rule — *Parts*, *50%*, or a custom dollar amount — and it rides along:
   id in `payments.external_ref`, which is unique, so the same money cannot
   post twice.
 
-- The customer pays on Stripe's own hosted page — card details never touch
-  this app or its server, which keeps PCI scope at the simplest tier.
-- Stripe reports the completed payment to `/api/pay/webhook`, which verifies
-  the signature before believing anything.
-- The payment is written to the ledger as a normal `card` payment against that
-  invoice, exactly as if it had been entered by hand, and the job and invoice
-  statuses follow.
-- Stripe deposits **net** of its fee, so the fee is booked automatically as a
-  "Software & fees" expense from Stripe. The ledger stays on gross, so the
-  reports remain honest.
-- Webhook retries are idempotent: the payment carries Stripe's PaymentIntent
-  id in `payments.external_ref`, which is unique, so the same money cannot
-  post twice.
-
 ## What is deliberately NOT possible
 
-- The page never tells the server how much to charge — the amount is read from
-  the invoice server-side.
+- The page never tells the server how much of the invoice to charge — that
+  amount is read from the invoice server-side. The tip is the only figure the
+  page sends, and it is checked on the server and again when the charge is
+  split.
 - `record_card_payment` and `record_deposit_payment` are granted to
   `service_role` only. The token is shared with the customer, so an `anon`
   grant would let anyone holding a link mark their own invoice paid. This is
   enforced in the database, not just in the app.
+- On test keys, only the signed-in owner can open a checkout. The check is on
+  the server (`isOwnerRequest`), not only in what the page shows.
 - The amount comes from Stripe's settled figure, and only a USD charge is
-  accepted — a foreign-currency or test-mode event can't post a wrong number
-  into the live ledger.
+  accepted. With the live webhook secret in place, a test-mode event fails the
+  signature check and cannot post into the ledger.
 - The redirect back from Checkout is built from the shop's own domain, never
   from the request's `Origin` header, so a forwarded link can't send a paying
   customer to a look-alike page afterward.
 - Already-paid and voided invoices, and already-covered deposits, are refused
   before checkout opens.
+
+## Not handled
+
+- A refund or a dispute made in Stripe does not come back into the app. Record
+  it by hand on the job.

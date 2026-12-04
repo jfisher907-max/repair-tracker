@@ -121,8 +121,9 @@ const TABLES: Record<string, string[]> = {
     'created_at', 'updated_at',
   ],
   // Tips (0048): income, never payments toward a job — a backup without them
-  // would under-report cash by exactly the tips.
-  tips: ['id', 'job_id', 'date', 'method', 'amount_cents', 'note', 'created_at'],
+  // would under-report cash by exactly the tips. external_ref ties a tip added
+  // at card checkout to its Stripe charge (0076).
+  tips: ['id', 'job_id', 'date', 'method', 'amount_cents', 'note', 'external_ref', 'created_at'],
   job_templates: [
     'id', 'name', 'title', 'work_performed', 'labor_hours', 'lines', 'created_at', 'updated_at',
   ],

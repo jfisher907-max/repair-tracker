@@ -32,28 +32,38 @@ export function useCheckoutReturn(opts: {
   kind: 'invoice' | 'quote'
   flag: 'paid' | 'deposit'
   reload: () => Promise<void> | void
+  /** Told the tip the customer added to a payment Stripe confirms, if any. */
+  onTip?: (cents: number) => void
 }): CheckoutReturnState {
-  const { token, kind, flag, reload } = opts
+  const { token, kind, flag, reload, onTip } = opts
   const [state, setState] = useState<CheckoutReturnState>('idle')
   // The URL decision, captured once. undefined = not yet read.
-  const captured = useRef<{ returning: boolean; cs: string } | null>(null)
+  const captured = useRef<{ returning: boolean; backedOut: boolean; cs: string } | null>(null)
   // Latest reload, so the effect can stay mount-only without going stale.
   const reloadRef = useRef(reload)
   reloadRef.current = reload
+  const onTipRef = useRef(onTip)
+  useEffect(() => {
+    onTipRef.current = onTip
+  })
 
   useEffect(() => {
     if (captured.current === null) {
       const params = new URLSearchParams(window.location.search)
       const returning = params.has(flag)
       const backedOut = params.has('canceled')
-      captured.current = { returning, cs: params.get('cs') ?? '' }
+      captured.current = { returning, backedOut, cs: params.get('cs') ?? '' }
       if (returning || backedOut) {
         window.history.replaceState({}, '', window.location.pathname)
       }
     }
     const decision = captured.current
-    // Not returning from Checkout (or a clean cancel): stay idle.
-    if (!decision.returning) return
+    if (!decision.returning) {
+      // Backed out of Checkout (to change the tip, say): nothing to reconcile,
+      // but the page says no charge was made. Otherwise stay idle.
+      if (decision.backedOut) setState('none')
+      return
+    }
 
     let cancelled = false
     let timer: ReturnType<typeof setInterval> | undefined
@@ -73,7 +83,12 @@ export function useCheckoutReturn(opts: {
           )
           const body = await res.json()
           if (res.ok && body.enabled) {
-            if (body.payment_status === 'paid') next = body.recorded ? 'recorded' : 'paid'
+            if (body.payment_status === 'paid') {
+              next = body.recorded ? 'recorded' : 'paid'
+              if (!cancelled && Number.isSafeInteger(body.tip_cents) && body.tip_cents > 0) {
+                onTipRef.current?.(body.tip_cents)
+              }
+            }
             else if (body.status === 'complete') next = 'processing'
             else next = 'none'
           }

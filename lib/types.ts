@@ -460,6 +460,9 @@ export interface Tip {
   method: PaymentMethod
   date: string
   note: string | null
+  /** The Stripe charge a tip added at card checkout rode in on (0076); null
+   *  for a tip entered by hand. */
+  external_ref?: string | null
   created_at: string
 }
 

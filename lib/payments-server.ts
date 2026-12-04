@@ -1,5 +1,7 @@
 import Stripe from 'stripe'
 import { createClient } from '@supabase/supabase-js'
+import { splitSettled } from './card-tip'
+import { clientForRequest } from './server'
 
 /**
  * Server-only card payment plumbing. Nothing here may be imported from a
@@ -16,16 +18,47 @@ export function cardPaymentsConfigured(): boolean {
 
 /**
  * Off switch for customer card payments, independent of the keys. While true,
- * invoice and quote links show no "Pay by card" button and /api/pay/session
- * refuses to open a checkout. The webhook and return-reconcile paths keep
- * working so anything already in flight still records.
- * Flip to false (one line) to turn card payments back on.
+ * invoice and quote links show customers no "Pay by card" button and
+ * /api/pay/session refuses to open a checkout for them. The webhook and
+ * return-reconcile paths keep working so anything already in flight still
+ * records.
+ * Flip to false (one line) to turn card payments on once the live keys are in.
  */
 export const CARD_PAYMENTS_PAUSED = true
 
-/** Whether customers may start a card payment right now. */
+/**
+ * Whether CUSTOMERS may start a card payment right now: only on Stripe's live
+ * keys, and only while not paused. Test keys take no real money, so a customer
+ * is never shown a button that runs on them.
+ */
 export function cardPaymentsOffered(): boolean {
-  return cardPaymentsConfigured() && !CARD_PAYMENTS_PAUSED
+  return cardPaymentsConfigured() && !CARD_PAYMENTS_PAUSED && cardPaymentsMode() === 'live'
+}
+
+/**
+ * The rehearsal: on Stripe's TEST keys the signed-in owner, and nobody else,
+ * may run a card payment end to end with Stripe's test cards. It is how the
+ * whole path gets proven before real money, and Stripe's agreement forbids
+ * doing that proof on live keys with a real card. The pause does not apply:
+ * the pause is about customers, and a customer cannot reach this.
+ *
+ * A rehearsal payment IS recorded on the job like a real one (there is one
+ * ledger), so it belongs on a test invoice and gets cleared afterwards.
+ */
+export function cardPaymentsOwnerTest(): boolean {
+  return cardPaymentsConfigured() && cardPaymentsMode() === 'test'
+}
+
+/**
+ * True only when the request carries the owner's own sign-in: a valid bearer
+ * token whose account passes is_owner(), the same function every table's RLS
+ * policy asks, run as the caller.
+ */
+export async function isOwnerRequest(request: Request): Promise<boolean> {
+  const auth = await clientForRequest(request)
+  if (!auth) return false
+  const { data, error } = await auth.supabase.rpc('is_owner')
+  return !error && data === true
 }
 
 /**
@@ -102,7 +135,9 @@ export type RecordResult =
  * money can never post twice no matter how many times this runs.
  *
  * Only the session's own metadata says which document was paid — that is
- * the trust boundary. The amount is Stripe's settled amount_total.
+ * the trust boundary. The amount is Stripe's settled amount_total, less the
+ * tip the same metadata names (lib/card-tip): the tip is recorded as a tip, on
+ * its own row, and only the rest is a payment toward the document.
  */
 export async function recordCheckoutSession(
   stripe: Stripe,
@@ -159,6 +194,12 @@ export async function recordCheckoutSession(
     return { ok: false, error: `unrecognized amount/currency ${session.currency}`, retry: true }
   }
 
+  // The tip comes off BEFORE anything is written. Unreadable tip figures are
+  // retried, never guessed at: recording the whole charge as a payment would
+  // put the tip on the invoice, and dropping the event would lose real money.
+  const split = splitSettled(amount, session.metadata)
+  if (!split.ok) return { ok: false, error: split.error, retry: true }
+
   const supabase = serviceClient()
   if (!supabase) {
     return { ok: false, error: 'server not configured to record payments', retry: true }
@@ -168,15 +209,18 @@ export async function recordCheckoutSession(
     ? supabase.rpc('record_deposit_payment', {
         p_token: quoteToken,
         p_external_ref: externalRef,
-        p_amount_cents: amount,
+        p_amount_cents: split.paymentCents,
         p_fee_cents: feeCents,
         p_opened_against: session.metadata?.approved_at || null,
       })
     : supabase.rpc('record_card_payment', {
         p_token: invoiceToken,
         p_external_ref: externalRef,
-        p_amount_cents: amount,
+        p_amount_cents: split.paymentCents,
         p_fee_cents: feeCents,
+        // Named only when there is one, so a payment with no tip is the same
+        // call it has always been (0076 gives the argument a default of 0).
+        ...(split.tipCents > 0 ? { p_tip_cents: split.tipCents } : {}),
       })
 
   const { data, error } = await rpc

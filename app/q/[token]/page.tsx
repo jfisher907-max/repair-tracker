@@ -8,6 +8,8 @@ import { formatCents } from '@/lib/money'
 import { supabase } from '@/lib/supabase'
 import { depositForRule } from '@/lib/billing'
 import { useCheckoutReturn } from '@/lib/checkout-return'
+import { checkoutHeaders, useCardOffer } from '@/lib/card-offer'
+import CardTestNote from '@/components/public/CardTestNote'
 import SharedPhotos from '@/components/public/SharedPhotos'
 import { PAPER, lineOf, marksOf, type ServiceLine } from '@/lib/service-line'
 import type { DepositKind, DocLine } from '@/lib/types'
@@ -64,7 +66,10 @@ export default function PublicQuotePage({ params }: { params: Promise<{ token: s
   const [respondError, setRespondError] = useState<string | null>(null)
   /** Line ids the customer has unticked while deciding. */
   const [unchecked, setUnchecked] = useState<Record<string, boolean>>({})
-  const [cardEnabled, setCardEnabled] = useState(false)
+  /** 'live' for every visitor on live keys; 'test' only in the owner's own
+   *  signed-in browser while the site is on Stripe's test keys. */
+  const cardOffer = useCardOffer()
+  const cardEnabled = cardOffer !== 'off'
   const [paying, setPaying] = useState(false)
   const [payError, setPayError] = useState<string | null>(null)
 
@@ -87,13 +92,6 @@ export default function PublicQuotePage({ params }: { params: Promise<{ token: s
     load()
   }, [load])
 
-  useEffect(() => {
-    fetch('/api/pay/status')
-      .then((r) => r.json())
-      .then((b) => setCardEnabled(!!b.enabled))
-      .catch(() => {})
-  }, [])
-
   // Back from Stripe: confirm with Stripe directly, then let the figures
   // catch up. Never show "Pay deposit" again over money that already moved.
   const checkoutReturn = useCheckoutReturn({ token, kind: 'quote', flag: 'deposit', reload: load })
@@ -104,7 +102,7 @@ export default function PublicQuotePage({ params }: { params: Promise<{ token: s
     try {
       const res = await fetch('/api/pay/session', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: await checkoutHeaders(cardOffer),
         body: JSON.stringify({ quoteToken: token }),
       })
       const body = await res.json()
@@ -367,7 +365,7 @@ export default function PublicQuotePage({ params }: { params: Promise<{ token: s
         <div className="no-print mx-auto max-w-2xl px-4 pb-2 pt-3">
           <div className="card space-y-2">
             <span className="label !mb-0">Deposit</span>
-            {depositInFlight ? (
+            {depositInFlight && (depositOutstanding > 0 || depositDue <= 0) ? (
               <p className="text-sm" style={{ color: 'var(--green)' }}>
                 {checkoutReturn === 'processing'
                   ? 'Your payment is processing — this page will update once it clears.'
@@ -375,7 +373,7 @@ export default function PublicQuotePage({ params }: { params: Promise<{ token: s
               </p>
             ) : depositOutstanding <= 0 ? (
               <p className="text-sm" style={{ color: 'var(--green)' }}>
-                ✓ Deposit of <b className="money">{formatCents(depositDue)}</b> received — thank you.
+                ✓ Deposit of <b className="money">{formatCents(depositDue)}</b>{' '}received — thank you.
                 We&apos;ll get your parts ordered and get you scheduled.
               </p>
             ) : (
@@ -387,11 +385,14 @@ export default function PublicQuotePage({ params }: { params: Promise<{ token: s
                   )}
                 </p>
                 {cardEnabled && quote.deposit_payable ? (
-                  <button className="btn btn-primary w-full" disabled={paying} onClick={payDeposit}>
-                    {paying
-                      ? 'Opening secure checkout…'
-                      : `Pay ${formatCents(depositOutstanding)} deposit by card`}
-                  </button>
+                  <>
+                    {cardOffer === 'test' && <CardTestNote paper="estimate" />}
+                    <button className="btn btn-primary w-full" disabled={paying} onClick={payDeposit}>
+                      {paying
+                        ? 'Opening secure checkout…'
+                        : `${cardOffer === 'test' ? 'Test: pay' : 'Pay'} ${formatCents(depositOutstanding)} deposit by card`}
+                    </button>
+                  </>
                 ) : (
                   <p className="text-sm" style={{ color: 'var(--text2)' }}>
                     The shop will arrange the deposit with you

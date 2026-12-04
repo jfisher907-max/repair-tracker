@@ -1,12 +1,15 @@
 import { createHash } from 'node:crypto'
 import { createClient } from '@supabase/supabase-js'
 import {
-  CARD_PAYMENTS_PAUSED,
   cardPaymentsConfigured,
+  cardPaymentsOffered,
+  cardPaymentsOwnerTest,
+  isOwnerRequest,
   missingConfig,
   publicBaseUrl,
   stripeClient,
 } from '@/lib/payments-server'
+import { TIP_LINE_DESCRIPTION, TIP_LINE_NAME, TIP_METADATA_KEY, parseTipCents } from '@/lib/card-tip'
 import { PAPER, lineOf } from '@/lib/service-line'
 
 export const runtime = 'nodejs'
@@ -33,26 +36,44 @@ const SESSION_TTL_SECONDS = 30 * 60
  *   { token }       — the remaining balance on an invoice
  *   { quoteToken }  — the outstanding deposit on an approved quote
  *
- * The caller is an unauthenticated customer, so the ONLY thing accepted from
- * them is the token. Every amount is read on the server from the document
- * itself — never sent up from the page — so a tampered request cannot change
- * what gets charged. Redirect URLs come from an allowlisted base, never from
- * the request's Origin header.
+ * The caller is an unauthenticated customer, so what is accepted from them
+ * is the token and, on an invoice, a tip. What the DOCUMENT costs is read on
+ * the server from the document itself — never sent up from the page — so a
+ * tampered request cannot change what is charged for the work. The tip is the
+ * one amount a customer supplies, because only they can: a whole number of
+ * cents, zero or more, under a cap (lib/card-tip), and it rides as its own
+ * line so it can never be mistaken for part of the bill. Redirect URLs come
+ * from an allowlisted base, never from the request's Origin header.
+ *
+ * Customers reach this only on live keys with the pause off. On Stripe's test
+ * keys it opens for the signed-in owner alone (the rehearsal, see
+ * cardPaymentsOwnerTest): the page sends their sign-in, and it is checked here.
  */
 export async function POST(request: Request) {
   if (!cardPaymentsConfigured()) return missingConfig()
-  if (CARD_PAYMENTS_PAUSED) {
-    return Response.json({ error: 'card payments are not available right now' }, { status: 503 })
+  if (!cardPaymentsOffered()) {
+    const signedIn = cardPaymentsOwnerTest() && !!request.headers.get('authorization')
+    if (!signedIn) {
+      return Response.json({ error: 'card payments are not available right now' }, { status: 503 })
+    }
+    if (!(await isOwnerRequest(request))) {
+      return Response.json(
+        { error: 'Sign in to the app again on this device, then retry the test payment.' },
+        { status: 401 },
+      )
+    }
   }
   const stripe = stripeClient()
   if (!stripe) return missingConfig()
 
   let token = ''
   let quoteToken = ''
+  let tipRaw: unknown
   try {
     const body = await request.json()
     token = String(body?.token ?? '')
     quoteToken = String(body?.quoteToken ?? '')
+    tipRaw = body?.tipCents
   } catch {
     return Response.json({ error: 'bad request' }, { status: 400 })
   }
@@ -62,6 +83,15 @@ export async function POST(request: Request) {
   }
   if ((token && !UUID.test(token)) || (quoteToken && !UUID.test(quoteToken))) {
     return Response.json({ error: 'bad request' }, { status: 400 })
+  }
+  // The tip: refused outright when it is not a plain amount under the cap,
+  // never rounded or clamped. A deposit is money down on work not yet done,
+  // so it takes none.
+  const tipParsed = parseTipCents(tipRaw)
+  if (!tipParsed.ok) return Response.json({ error: tipParsed.error }, { status: 400 })
+  const tip = tipParsed.cents
+  if (quoteToken && tip > 0) {
+    return Response.json({ error: 'a deposit cannot carry a tip' }, { status: 400 })
   }
 
   const supabase = createClient(SUPABASE_URL, SUPABASE_ANON, {
@@ -149,10 +179,15 @@ export async function POST(request: Request) {
     amount = balance
     name = `Invoice ${invoice.invoice_number}`
     description = invoice.job_title?.slice(0, 300) || undefined
-    metadata = { invoice_token: token, invoice_number: invoice.invoice_number }
+    // The recorder reads the tip back from here, and only from here.
+    metadata = {
+      invoice_token: token,
+      invoice_number: invoice.invoice_number,
+      ...(tip > 0 ? { [TIP_METADATA_KEY]: String(tip) } : {}),
+    }
     returnUrl = `${base}/i/${token}`
     successFlag = 'paid=1'
-    idempotencyKey = `inv_${token}_${amount}`
+    idempotencyKey = `inv_${token}_${amount}_${tip}`
   }
 
   const successUrl = `${returnUrl}?${successFlag}&cs={CHECKOUT_SESSION_ID}`
@@ -167,12 +202,14 @@ export async function POST(request: Request) {
 
   // Stripe rejects a reused idempotency key whose params differ at all, so the
   // key must fold in EVERYTHING that can vary within a bucket: the amount, the
-  // line-item name/description (a job/quote title the owner may edit), and the
-  // redirect host (publicBaseUrl echoes an allowlisted Origin, so the same
-  // document opened from the custom domain and the vercel.app link differ). A
+  // tip (a customer who changes their tip must get a new session, not be handed
+  // the one opened at the old figure), the line-item name/description (a
+  // job/quote title the owner may edit), and the redirect host (publicBaseUrl
+  // echoes an allowlisted Origin, so the same document opened from the custom
+  // domain and the vercel.app link differ). A
   // genuine same-page double-click sends identical params → same key → Stripe
   // returns the same session; only the truly-different cases fork.
-  const keyMaterial = JSON.stringify({ idempotencyKey, name, description, amount, successUrl, cancelUrl, bucket })
+  const keyMaterial = JSON.stringify({ idempotencyKey, name, description, amount, tip, successUrl, cancelUrl, bucket })
   idempotencyKey = `${idempotencyKey}_${createHash('sha256').update(keyMaterial).digest('hex').slice(0, 24)}`
 
   try {
@@ -191,6 +228,20 @@ export async function POST(request: Request) {
               product_data: { name, description },
             },
           },
+          // The tip is its own line, in the words that say it is optional, so
+          // Stripe's page and Stripe's receipt both show it apart from the bill.
+          ...(tip > 0
+            ? [
+                {
+                  quantity: 1,
+                  price_data: {
+                    currency: 'usd',
+                    unit_amount: tip,
+                    product_data: { name: TIP_LINE_NAME, description: TIP_LINE_DESCRIPTION },
+                  },
+                },
+              ]
+            : []),
         ],
         // The recorder trusts this, and only this, to identify the document.
         metadata,

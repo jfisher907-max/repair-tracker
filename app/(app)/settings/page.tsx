@@ -604,12 +604,12 @@ export default function SettingsPage() {
         <p className="text-sm" style={{ color: 'var(--text2)' }}>
           {cardPay == null
             ? 'Checking…'
-            : cardPaused
-              ? 'Paused — the Stripe keys are in place, but card payments are switched off in the code (CARD_PAYMENTS_PAUSED in lib/payments-server.ts), so customers see no “Pay by card” button. Invoices are paid by cash, check or Venmo for now.'
-              : cardPay && cardMode === 'test'
-              ? 'Test mode — the site is on Stripe’s test keys, so a customer who taps “Pay by card” can’t really pay. To take real cards, Stripe’s live keys and a live webhook go in the Vercel project settings.'
+            : cardMode === 'test'
+              ? 'Test keys. Customers see no “Pay by card” button. Signed in on this device, you do: open an unpaid invoice’s customer link (or an approved estimate with a deposit) and a test button appears, for a practice run with Stripe’s test card 4242 4242 4242 4242. No real money moves, but a test payment is recorded on the job like a real one, so run it on a test invoice. To take real cards, Stripe’s live key and live webhook secret go in the Vercel project settings.'
+              : cardPaused
+                ? 'Paused. The Stripe keys are in place, but card payments are switched off in the code (CARD_PAYMENTS_PAUSED in lib/payments-server.ts), so customers see no “Pay by card” button. Invoices are paid by cash, check or Venmo for now.'
               : cardPay
-                ? 'Live — invoices you send show a “Pay by card” button, and paid invoices land in the ledger automatically.'
+                ? 'Live. Invoices you send show a “Pay by card” button with an optional tip, and paid invoices land in the ledger automatically. A tip is recorded as a tip on the job, never as a payment on the invoice.'
                 : 'Not set up — invoices are paid by cash, check or Venmo and you record them yourself. To accept cards, add the Stripe keys in the Vercel project settings (see README).'}
         </p>
       </div>
