@@ -105,6 +105,27 @@ secret are used: Stripe does not allow a live test with a real card. Read the
 ledger after it. A payment, a fee, and (if one was added) a tip, written a
 second or two before the customer's page came back, means both are right.
 
+## What Stripe's page offers besides a card
+
+Every session is created with `payment_method_types: ['card']`. With Link
+switched on in the Stripe account, Stripe's page still shows more than a card
+form: Apple Pay or Google Pay, a Link button, and two rows Link brings with it,
+"Bank" (Link's Instant Bank Payments) and "Klarna". Seen on the test account on
+2026-12-05. Stripe's documentation says both confirm at once and pay out like a
+card, and that the charge reads as a Link payment. The recorder would then
+treat one as it treats a card: the ledger row reads "Paid online by card" and
+the fee booked is whatever Stripe took. Neither has been paid with here.
+
+They are switched off in the Stripe Dashboard, not in this code: Klarna alone
+in the Link settings ("Pay later with Klarna"); the bank row only by turning
+Link off altogether, in the payment method settings. Test mode and live mode
+each have their own settings.
+
+Stripe's API version 2026-09-30.endive removes `payment_method_types` from
+Checkout (a 400 if it is passed). The installed `stripe` package pins
+2026-07-29.dahlia, so nothing changes until that package is upgraded. When it
+is, pass `allowed_payment_method_types` instead.
+
 ## Tips
 
 On an invoice, above the card button, the customer may add a tip: No tip (the
@@ -199,6 +220,18 @@ Two things keep a customer from paying the same bill twice:
   visit. A reload re-checks (and tries the write again) and does not draw the
   pay button. The page says the payment went through and asks them not to pay
   again.
+
+A customer who leaves Stripe's page without paying comes back by one of three
+roads, and all three end at "No charge was made." Stripe's own back arrow
+returns to `?canceled=1`. The browser's back button, and a swipe back on a
+phone, bring the page back exactly as it was left with nothing in the URL, and
+they are the common ones. So the page notes which checkout it opened before it
+leaves (`leaveForCheckout`, kept for the life of the tab only) and asks Stripe
+about that checkout however the customer returns. Stripe's answer decides the
+words: not paid reads "No charge was made."; paid reads as paid, also when the
+customer paid and then came back with the back button. `/api/pay/session`
+returns the session id beside the URL for this. The URL already carries it, and
+the id opens nothing without the document's token.
 
 A checkout is not opened at all for an invoice whose job has been deleted, or
 for a deposit on an extra-work estimate whose job is finished and which has

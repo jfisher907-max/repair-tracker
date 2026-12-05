@@ -7,7 +7,7 @@ import { useDocumentTitle } from '@/lib/title'
 import { formatCents } from '@/lib/money'
 import { supabase } from '@/lib/supabase'
 import { depositForRule } from '@/lib/billing'
-import { returnWords, useCheckoutReturn, usePageRestored } from '@/lib/checkout-return'
+import { leaveForCheckout, returnWords, useCheckoutReturn, usePageRestored } from '@/lib/checkout-return'
 import { checkoutHeaders, useCardOffer } from '@/lib/card-offer'
 import CardTestNote from '@/components/public/CardTestNote'
 import SharedPhotos from '@/components/public/SharedPhotos'
@@ -113,7 +113,7 @@ export default function PublicQuotePage({ params }: { params: Promise<{ token: s
       if (!res.ok || !body?.url) {
         throw new Error(body?.error || 'The card checkout could not be opened. Please try again in a minute.')
       }
-      window.location.href = body.url
+      leaveForCheckout('quote', token, body)
     } catch (e) {
       setPayError(e instanceof Error ? e.message : String(e))
       setPaying(false)

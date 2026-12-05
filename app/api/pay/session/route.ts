@@ -285,7 +285,10 @@ export async function POST(request: Request) {
     const doc: CardDoc = quoteToken ? { kind: 'quote', token: quoteToken } : { kind: 'invoice', token }
     const opened = session.id
     after(() => expireOtherCheckouts(stripe, opened, doc))
-    return Response.json({ url: session.url })
+    // The session id goes back with the URL (which already carries it) so the
+    // page can ask what became of this checkout if the customer returns by the
+    // browser's back button, which tells it nothing (lib/checkout-return).
+    return Response.json({ url: session.url, cs: session.id })
   } catch (e) {
     // Stripe's own words can name a key, a permission and the account. They go
     // to the log and to the owner's rehearsal. A customer gets plain words.

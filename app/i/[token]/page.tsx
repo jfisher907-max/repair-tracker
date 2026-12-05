@@ -6,7 +6,7 @@ import { formatCents } from '@/lib/money'
 import { BRAND_NAME } from '@/lib/brand'
 import { useDocumentTitle } from '@/lib/title'
 import { supabase } from '@/lib/supabase'
-import { returnWords, useCheckoutReturn, usePageRestored } from '@/lib/checkout-return'
+import { leaveForCheckout, returnWords, useCheckoutReturn, usePageRestored } from '@/lib/checkout-return'
 import { checkoutHeaders, useCardOffer } from '@/lib/card-offer'
 import { tipOfPick, type TipPick } from '@/lib/card-tip'
 import CardTestNote from '@/components/public/CardTestNote'
@@ -124,7 +124,7 @@ export default function PublicInvoicePage({ params }: { params: Promise<{ token:
       if (!res.ok || !body?.url) {
         throw new Error(body?.error || 'The card checkout could not be opened. Please try again in a minute.')
       }
-      window.location.href = body.url
+      leaveForCheckout('invoice', token, body)
     } catch (e) {
       setPayError(e instanceof Error ? e.message : String(e))
       setPaying(false)
