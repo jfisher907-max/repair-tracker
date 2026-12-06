@@ -1539,6 +1539,12 @@ a.card:focus-visible {
   [data-sec] { scroll-margin-top: 68px; }
 }
 @media print { .secbar { display: none; } }
+/* A part whose edit form has just opened under it is brought into view clear
+   of the bars: under the section bar, above the floating tab bar. */
+.part-row { scroll-margin-top: calc(env(safe-area-inset-top) + 60px + 50px + 10px); scroll-margin-bottom: var(--tabbar-clear); }
+@media (min-width: 640px) {
+  .part-row { scroll-margin-top: 68px; }
+}
 
 /* Board motion: one orchestrated arrival, then only data moves. Blocks arrive
    from a near-visible state (never opacity 0); tiles stagger 30ms, bars grow

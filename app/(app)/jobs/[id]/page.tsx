@@ -903,6 +903,13 @@ export default function JobDetailPage({ params }: { params: Promise<{ id: string
       setBusyLineId(null)
       return
     }
+    // The part being edited is gone: its form goes with it, rather than
+    // dropping to the foot of the list still holding the deleted part.
+    if (editingLineId === lineId) {
+      setAddingPart(false)
+      setEditingLineId(null)
+      setDraft(emptyDraft)
+    }
     try {
       await syncJobPayment(id)
     } catch {}
@@ -1315,7 +1322,289 @@ export default function JobDetailPage({ params }: { params: Promise<{ id: string
       unit_list: l.unit_list_cents != null ? centsToInput(l.unit_list_cents) : '',
       unit_retail: l.unit_retail_cents != null ? centsToInput(l.unit_retail_cents) : '',
     })
+    // The form opens under this part. Keep the two together on screen: a short
+    // scroll when the form runs off the bottom, none when it already fits, and
+    // the part at the top when the form is taller than the screen.
+    setTimeout(() => {
+      document.getElementById(`part-${l.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+    }, 60)
   }
+
+  // The part form. One form adds a part and edits one, and it is drawn in one
+  // of two places: under the part being edited, or under the whole list for a
+  // new part. So it is built once here and placed in the Parts card below.
+  const partForm = addingPart ? (
+    <div className="panel-in space-y-2 rounded-lg border p-3" style={{ borderColor: 'var(--border2)' }}>
+      <div className="grid grid-cols-2 gap-2">
+        <div className="col-span-2">
+          <label className="label">Description *</label>
+          <input
+            ref={descriptionRef}
+            className="input"
+            value={draft.description}
+            onChange={(e) => setDraft({ ...draft, description: e.target.value })}
+          />
+        </div>
+        <div>
+          <label className="label">Part #</label>
+          <input
+            className="input"
+            value={draft.part_number}
+            onChange={(e) => setDraft({ ...draft, part_number: e.target.value })}
+          />
+        </div>
+        <div>
+          <label className="label">Store</label>
+          <input
+            className="input"
+            list="store-suggestions"
+            value={draft.store}
+            onChange={(e) => setDraft({ ...draft, store: e.target.value })}
+          />
+          <datalist id="store-suggestions">
+            {storeSuggestions.map((s) => <option key={s} value={s} />)}
+          </datalist>
+        </div>
+        <div>
+          <label className="label">Qty</label>
+          <input
+            className="input"
+            inputMode="decimal"
+            value={draft.qty}
+            onChange={(e) => setDraft({ ...draft, qty: e.target.value })}
+          />
+        </div>
+        <div>
+          <label className="label">Unit cost ($)</label>
+          <input
+            className="input"
+            inputMode="decimal"
+            placeholder="Negative for returns"
+            value={draft.unit_cost}
+            onChange={(e) => setDraft({ ...draft, unit_cost: e.target.value })}
+          />
+        </div>
+        {(() => {
+          const editingLine = editingLineId
+            ? (lines.find((l) => l.id === editingLineId) ?? null)
+            : null
+          // Same rule as saveLine, or the form would promise one thing
+          // and the save would do another.
+          const newCore = !editingLine && isCoreDescription(draft.description.trim())
+          const offBill = editingLine
+            ? editingLine.on_invoice === false
+            : lockedByInvoice || newCore || (quotedJob && !billNewPart)
+          // Editing a line the customer already approved. The price is
+          // theirs, not the rule's.
+          const approvedEdit = !!(editingLine && editingLine.quote_line_id)
+          // What this line will actually charge once it saves. The
+          // branches are saveLine's, deliberately - a warning computed
+          // off a different number than the save uses would be worse
+          // than no warning at all. Blank keeps the approved price on an
+          // approved line, falls to cost on any other edit, and takes
+          // the rule's figure on a new one.
+          const draftCost = parseMoney(draft.unit_cost)
+          const typedCharge2 = draft.unit_charge.trim() !== '' ? parseMoney(draft.unit_charge) : undefined
+          const effectiveCharge = offBill
+            ? 0
+            : typedCharge2 !== undefined
+              ? typedCharge2
+              : editingLine
+                ? approvedEdit
+                  ? editingLine.unit_charge_cents
+                  : draftCost
+                : (proposal?.cents ??
+                  markedUpCharge(draftCost ?? 0, markup, draft.description) ??
+                  draftCost)
+          // THE THREE CENTS (J022, 2026-11-11). The city tax the parts
+          // counter charges is the shop's cost, not the customer's - it
+          // raises parts_cost_cents and lowers profit, and the customer
+          // never reimburses it (migration 0027). So a line sold at cost
+          // loses exactly that tax, and a thin markup can lose money
+          // while looking like a profit: a $91.28 strap sold at $95.99
+          // is $4.71 up, against $4.74 of counter tax. Net -$0.03.
+          //
+          // Pass-through lines are exempt because they are SUPPOSED to
+          // sit at cost - freight, fees, cores and discounts are never
+          // marked up anywhere in this app, and warning on them would
+          // teach Jake to ignore the warning.
+          const counterTaxCents =
+            draftCost != null && draftCost > 0 ? Math.round((draftCost * estimateRateBp) / 10000) : 0
+          const underCost =
+            !offBill &&
+            draftCost != null &&
+            draftCost > 0 &&
+            effectiveCharge != null &&
+            !isPassThrough(draft.description) &&
+            effectiveCharge - draftCost - counterTaxCents < 0
+              ? {
+                  net: effectiveCharge - draftCost - counterTaxCents,
+                  breakEven: draftCost + counterTaxCents,
+                  charge: effectiveCharge,
+                }
+              : null
+          return (
+            <div className="col-span-2 space-y-1">
+              {!editingLine && quotedJob && !lockedByInvoice && (
+                <label className="flex min-h-[44px] items-center gap-2 text-sm" style={{ color: 'var(--text2)' }}>
+                  <input
+                    type="checkbox"
+                    checked={billNewPart}
+                    onChange={(e) => setBillNewPart(e.target.checked)}
+                  />
+                  Bill the customer for this part
+                </label>
+              )}
+              {offBill ? (
+                <p className="text-xs" style={{ color: 'var(--text3)' }}>
+                  {editingLine
+                    ? 'Off the bill — your cost only. “Bill it to the customer” on the part changes that.'
+                    : newCore
+                      ? 'A core deposit is your money, never the customer’s charge. It stops counting as a cost once the store credits it back, and only goes on a bill if they deny it — track that on Follow-ups.'
+                      : lockedByInvoice
+                        ? 'The invoice for this job is already out, so a part added now goes on your books as cost. To bill it, void that invoice and reissue.'
+                        : 'Not on what the customer approved, so it goes on your books as shop cost. Tick the box only if they’ve OK’d it.'}
+                </p>
+              ) : (
+                <>
+                  <label className="label">Charge customer ($ per unit)</label>
+                  <input
+                    className="input"
+                    inputMode="decimal"
+                    placeholder={
+                      editingLine
+                        ? editingLine.quote_line_id
+                          ? 'Blank = keep the approved price'
+                          : 'Blank = same as cost'
+                        : proposal?.cents != null
+                          ? `Blank = ${formatCents(proposal.cents)}, your pricing rule`
+                          : markup.enabled
+                            ? 'Blank = your markup matrix (tax and freight at cost)'
+                            : 'Blank = same as cost'
+                    }
+                    value={draft.unit_charge}
+                    onChange={(e) => setDraft({ ...draft, unit_charge: e.target.value })}
+                  />
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <input
+                      className="input"
+                      inputMode="decimal"
+                      placeholder="Walk-in $"
+                      aria-label="O'Reilly walk-in price per unit"
+                      value={draft.unit_retail}
+                      onChange={(e) => setDraft({ ...draft, unit_retail: e.target.value })}
+                    />
+                    <input
+                      className="input"
+                      inputMode="decimal"
+                      placeholder="List $"
+                      aria-label="O'Reilly list price per unit"
+                      value={draft.unit_list}
+                      onChange={(e) => setDraft({ ...draft, unit_list: e.target.value })}
+                    />
+                  </div>
+                  {/* On an APPROVED line the suggested figure and its
+                      one-tap "Use $X" are withheld: the customer agreed to
+                      a price, Alaska allows no charge over an approved
+                      estimate without a fresh OK, and a button beside the
+                      box made overriding it the easiest thing on the
+                      screen. Correcting one is still possible by typing
+                      the figure, exactly as before any of this existed.
+                      What stays either way is everything that only
+                      RECORDS what O'Reilly charges - the walk-in and list
+                      boxes, and the link to go and look the price up -
+                      because that teaches the estimate without touching
+                      what is owed. */}
+                  {((proposal && !approvedEdit) || draft.part_number.trim()) && (
+                    <div
+                      className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs"
+                      style={{ color: 'var(--text3)' }}
+                    >
+                      <span className="min-w-0">
+                        {proposal && !approvedEdit
+                          ? proposal.basis
+                            ? `Suggested${proposal.cents != null ? ` ${formatCents(proposal.cents)}` : ''}: ${proposal.basis}`
+                            : 'Only you see these'
+                          : ''}
+                      </span>
+                      <span className="flex flex-none items-center gap-3">
+                        {proposal && !approvedEdit && proposal.cents != null && parseMoney(draft.unit_charge) !== proposal.cents && (
+                          <button
+                            type="button"
+                            className="underline"
+                            style={{ color: 'var(--blue)' }}
+                            onClick={() =>
+                              setDraft({ ...draft, unit_charge: centsToInput(proposal.cents as number) })
+                            }
+                          >
+                            Use {formatCents(proposal.cents)}
+                          </button>
+                        )}
+                        {draft.part_number.trim() && (
+                          <a
+                            href={walkInSearchUrl(draft.part_number)}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="underline"
+                            style={{ color: 'var(--blue)' }}
+                          >
+                            Check walk-in ↗
+                          </a>
+                        )}
+                      </span>
+                    </div>
+                  )}
+                  {underCost && (
+                    <p className="text-xs" style={{ color: 'var(--orange)' }}>
+                      {formatCents(underCost.charge)} doesn’t cover this part.{' '}
+                      {formatCents(counterTaxCents)} of it goes straight back out as the{' '}
+                      {formatTaxRate(estimateRateBp)} the counter charged you, so the job is{' '}
+                      {formatCents(Math.abs(underCost.net))} down on this line. Break even at{' '}
+                      {formatCents(underCost.breakEven)}.
+                    </p>
+                  )}
+                </>
+              )}
+            </div>
+          )
+        })()}
+        <div className="col-span-2">
+          <label className="label">Purchase date</label>
+          <input
+            className="input"
+            type="date"
+            value={draft.purchase_date}
+            onChange={(e) => setDraft({ ...draft, purchase_date: e.target.value })}
+          />
+        </div>
+      </div>
+      {lineMsg && (
+        <p className="text-sm" style={{ color: 'var(--red)' }}>{lineMsg}</p>
+      )}
+      <div className="flex items-center gap-2">
+        <button className="btn btn-primary btn-sm" disabled={savingLine} onClick={saveLine}>
+          {savingLine ? 'Adding…' : editingLineId ? 'Save part' : '+ Add this part'}
+        </button>
+        <button
+          className="btn btn-sm"
+          onClick={() => {
+            setAddingPart(false)
+            setEditingLineId(null)
+            setDraft(emptyDraft)
+          }}
+        >
+          {editingLineId ? 'Cancel' : 'Done'}
+        </button>
+        {addedFlash && (
+          <span className="flash-in text-sm" style={{ color: 'var(--green)' }}>
+            Added “{addedFlash}” ✓ — next part?
+          </span>
+        )}
+      </div>
+    </div>
+  ) : null
+  /** The part being edited is in the list, so its form opens under it. */
+  const editingShown = editingLineId != null && lines.some((l) => l.id === editingLineId)
 
   return (
     <div className="mx-auto max-w-3xl space-y-4">
@@ -1848,7 +2137,8 @@ export default function JobDetailPage({ params }: { params: Promise<{ id: string
         {[...billedLines, ...shopCostLines].map((l, idx, all) => (
           <div
             key={l.id}
-            className="border-b pb-2 last:border-b-0"
+            id={`part-${l.id}`}
+            className="part-row border-b pb-2 last:border-b-0"
             style={{ borderColor: 'var(--border)' }}
           >
             {l.on_invoice === false && (idx === 0 || all[idx - 1].on_invoice !== false) && (
@@ -1899,7 +2189,14 @@ export default function JobDetailPage({ params }: { params: Promise<{ id: string
                     </>
                   )}
                 </div>
-                <button className="btn btn-sm" aria-label="Edit part" onClick={() => startEditLine(l)}>✎</button>
+                <button
+                  className="btn btn-sm"
+                  aria-label="Edit part"
+                  aria-expanded={editingLineId === l.id}
+                  onClick={() => startEditLine(l)}
+                >
+                  ✎
+                </button>
                 <button
                   className="btn btn-sm btn-danger"
                   aria-label="Delete part"
@@ -1953,279 +2250,15 @@ export default function JobDetailPage({ params }: { params: Promise<{ id: string
                 {l.on_invoice === false ? 'Bill it to the customer' : 'Take it off the bill'}
               </button>
             )}
+            {/* Editing this part: its form opens here, under it, not at the
+                foot of the list (2026-12-05). */}
+            {editingLineId === l.id && <div className="mt-2">{partForm}</div>}
           </div>
         ))}
 
-        {addingPart && (
-          <div className="panel-in space-y-2 rounded-lg border p-3" style={{ borderColor: 'var(--border2)' }}>
-            <div className="grid grid-cols-2 gap-2">
-              <div className="col-span-2">
-                <label className="label">Description *</label>
-                <input
-                  ref={descriptionRef}
-                  className="input"
-                  value={draft.description}
-                  onChange={(e) => setDraft({ ...draft, description: e.target.value })}
-                />
-              </div>
-              <div>
-                <label className="label">Part #</label>
-                <input
-                  className="input"
-                  value={draft.part_number}
-                  onChange={(e) => setDraft({ ...draft, part_number: e.target.value })}
-                />
-              </div>
-              <div>
-                <label className="label">Store</label>
-                <input
-                  className="input"
-                  list="store-suggestions"
-                  value={draft.store}
-                  onChange={(e) => setDraft({ ...draft, store: e.target.value })}
-                />
-                <datalist id="store-suggestions">
-                  {storeSuggestions.map((s) => <option key={s} value={s} />)}
-                </datalist>
-              </div>
-              <div>
-                <label className="label">Qty</label>
-                <input
-                  className="input"
-                  inputMode="decimal"
-                  value={draft.qty}
-                  onChange={(e) => setDraft({ ...draft, qty: e.target.value })}
-                />
-              </div>
-              <div>
-                <label className="label">Unit cost ($)</label>
-                <input
-                  className="input"
-                  inputMode="decimal"
-                  placeholder="Negative for returns"
-                  value={draft.unit_cost}
-                  onChange={(e) => setDraft({ ...draft, unit_cost: e.target.value })}
-                />
-              </div>
-              {(() => {
-                const editingLine = editingLineId
-                  ? (lines.find((l) => l.id === editingLineId) ?? null)
-                  : null
-                // Same rule as saveLine, or the form would promise one thing
-                // and the save would do another.
-                const newCore = !editingLine && isCoreDescription(draft.description.trim())
-                const offBill = editingLine
-                  ? editingLine.on_invoice === false
-                  : lockedByInvoice || newCore || (quotedJob && !billNewPart)
-                // Editing a line the customer already approved. The price is
-                // theirs, not the rule's.
-                const approvedEdit = !!(editingLine && editingLine.quote_line_id)
-                // What this line will actually charge once it saves. The
-                // branches are saveLine's, deliberately - a warning computed
-                // off a different number than the save uses would be worse
-                // than no warning at all. Blank keeps the approved price on an
-                // approved line, falls to cost on any other edit, and takes
-                // the rule's figure on a new one.
-                const draftCost = parseMoney(draft.unit_cost)
-                const typedCharge2 = draft.unit_charge.trim() !== '' ? parseMoney(draft.unit_charge) : undefined
-                const effectiveCharge = offBill
-                  ? 0
-                  : typedCharge2 !== undefined
-                    ? typedCharge2
-                    : editingLine
-                      ? approvedEdit
-                        ? editingLine.unit_charge_cents
-                        : draftCost
-                      : (proposal?.cents ??
-                        markedUpCharge(draftCost ?? 0, markup, draft.description) ??
-                        draftCost)
-                // THE THREE CENTS (J022, 2026-11-11). The city tax the parts
-                // counter charges is the shop's cost, not the customer's - it
-                // raises parts_cost_cents and lowers profit, and the customer
-                // never reimburses it (migration 0027). So a line sold at cost
-                // loses exactly that tax, and a thin markup can lose money
-                // while looking like a profit: a $91.28 strap sold at $95.99
-                // is $4.71 up, against $4.74 of counter tax. Net -$0.03.
-                //
-                // Pass-through lines are exempt because they are SUPPOSED to
-                // sit at cost - freight, fees, cores and discounts are never
-                // marked up anywhere in this app, and warning on them would
-                // teach Jake to ignore the warning.
-                const counterTaxCents =
-                  draftCost != null && draftCost > 0 ? Math.round((draftCost * estimateRateBp) / 10000) : 0
-                const underCost =
-                  !offBill &&
-                  draftCost != null &&
-                  draftCost > 0 &&
-                  effectiveCharge != null &&
-                  !isPassThrough(draft.description) &&
-                  effectiveCharge - draftCost - counterTaxCents < 0
-                    ? {
-                        net: effectiveCharge - draftCost - counterTaxCents,
-                        breakEven: draftCost + counterTaxCents,
-                        charge: effectiveCharge,
-                      }
-                    : null
-                return (
-                  <div className="col-span-2 space-y-1">
-                    {!editingLine && quotedJob && !lockedByInvoice && (
-                      <label className="flex min-h-[44px] items-center gap-2 text-sm" style={{ color: 'var(--text2)' }}>
-                        <input
-                          type="checkbox"
-                          checked={billNewPart}
-                          onChange={(e) => setBillNewPart(e.target.checked)}
-                        />
-                        Bill the customer for this part
-                      </label>
-                    )}
-                    {offBill ? (
-                      <p className="text-xs" style={{ color: 'var(--text3)' }}>
-                        {editingLine
-                          ? 'Off the bill — your cost only. “Bill it to the customer” on the part changes that.'
-                          : newCore
-                            ? 'A core deposit is your money, never the customer’s charge. It stops counting as a cost once the store credits it back, and only goes on a bill if they deny it — track that on Follow-ups.'
-                            : lockedByInvoice
-                              ? 'The invoice for this job is already out, so a part added now goes on your books as cost. To bill it, void that invoice and reissue.'
-                              : 'Not on what the customer approved, so it goes on your books as shop cost. Tick the box only if they’ve OK’d it.'}
-                      </p>
-                    ) : (
-                      <>
-                        <label className="label">Charge customer ($ per unit)</label>
-                        <input
-                          className="input"
-                          inputMode="decimal"
-                          placeholder={
-                            editingLine
-                              ? editingLine.quote_line_id
-                                ? 'Blank = keep the approved price'
-                                : 'Blank = same as cost'
-                              : proposal?.cents != null
-                                ? `Blank = ${formatCents(proposal.cents)}, your pricing rule`
-                                : markup.enabled
-                                  ? 'Blank = your markup matrix (tax and freight at cost)'
-                                  : 'Blank = same as cost'
-                          }
-                          value={draft.unit_charge}
-                          onChange={(e) => setDraft({ ...draft, unit_charge: e.target.value })}
-                        />
-                        <div className="grid grid-cols-2 gap-1.5">
-                          <input
-                            className="input"
-                            inputMode="decimal"
-                            placeholder="Walk-in $"
-                            aria-label="O'Reilly walk-in price per unit"
-                            value={draft.unit_retail}
-                            onChange={(e) => setDraft({ ...draft, unit_retail: e.target.value })}
-                          />
-                          <input
-                            className="input"
-                            inputMode="decimal"
-                            placeholder="List $"
-                            aria-label="O'Reilly list price per unit"
-                            value={draft.unit_list}
-                            onChange={(e) => setDraft({ ...draft, unit_list: e.target.value })}
-                          />
-                        </div>
-                        {/* On an APPROVED line the suggested figure and its
-                            one-tap "Use $X" are withheld: the customer agreed to
-                            a price, Alaska allows no charge over an approved
-                            estimate without a fresh OK, and a button beside the
-                            box made overriding it the easiest thing on the
-                            screen. Correcting one is still possible by typing
-                            the figure, exactly as before any of this existed.
-                            What stays either way is everything that only
-                            RECORDS what O'Reilly charges - the walk-in and list
-                            boxes, and the link to go and look the price up -
-                            because that teaches the estimate without touching
-                            what is owed. */}
-                        {((proposal && !approvedEdit) || draft.part_number.trim()) && (
-                          <div
-                            className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs"
-                            style={{ color: 'var(--text3)' }}
-                          >
-                            <span className="min-w-0">
-                              {proposal && !approvedEdit
-                                ? proposal.basis
-                                  ? `Suggested${proposal.cents != null ? ` ${formatCents(proposal.cents)}` : ''}: ${proposal.basis}`
-                                  : 'Only you see these'
-                                : ''}
-                            </span>
-                            <span className="flex flex-none items-center gap-3">
-                              {proposal && !approvedEdit && proposal.cents != null && parseMoney(draft.unit_charge) !== proposal.cents && (
-                                <button
-                                  type="button"
-                                  className="underline"
-                                  style={{ color: 'var(--blue)' }}
-                                  onClick={() =>
-                                    setDraft({ ...draft, unit_charge: centsToInput(proposal.cents as number) })
-                                  }
-                                >
-                                  Use {formatCents(proposal.cents)}
-                                </button>
-                              )}
-                              {draft.part_number.trim() && (
-                                <a
-                                  href={walkInSearchUrl(draft.part_number)}
-                                  target="_blank"
-                                  rel="noreferrer"
-                                  className="underline"
-                                  style={{ color: 'var(--blue)' }}
-                                >
-                                  Check walk-in ↗
-                                </a>
-                              )}
-                            </span>
-                          </div>
-                        )}
-                        {underCost && (
-                          <p className="text-xs" style={{ color: 'var(--orange)' }}>
-                            {formatCents(underCost.charge)} doesn’t cover this part.{' '}
-                            {formatCents(counterTaxCents)} of it goes straight back out as the{' '}
-                            {formatTaxRate(estimateRateBp)} the counter charged you, so the job is{' '}
-                            {formatCents(Math.abs(underCost.net))} down on this line. Break even at{' '}
-                            {formatCents(underCost.breakEven)}.
-                          </p>
-                        )}
-                      </>
-                    )}
-                  </div>
-                )
-              })()}
-              <div className="col-span-2">
-                <label className="label">Purchase date</label>
-                <input
-                  className="input"
-                  type="date"
-                  value={draft.purchase_date}
-                  onChange={(e) => setDraft({ ...draft, purchase_date: e.target.value })}
-                />
-              </div>
-            </div>
-            {lineMsg && (
-              <p className="text-sm" style={{ color: 'var(--red)' }}>{lineMsg}</p>
-            )}
-            <div className="flex items-center gap-2">
-              <button className="btn btn-primary btn-sm" disabled={savingLine} onClick={saveLine}>
-                {savingLine ? 'Adding…' : editingLineId ? 'Save part' : '+ Add this part'}
-              </button>
-              <button
-                className="btn btn-sm"
-                onClick={() => {
-                  setAddingPart(false)
-                  setEditingLineId(null)
-                  setDraft(emptyDraft)
-                }}
-              >
-                {editingLineId ? 'Cancel' : 'Done'}
-              </button>
-              {addedFlash && (
-                <span className="flash-in text-sm" style={{ color: 'var(--green)' }}>
-                  Added “{addedFlash}” ✓ — next part?
-                </span>
-              )}
-            </div>
-          </div>
-        )}
+        {/* A new part: the form sits under the whole list. Editing one opens
+            the same form under that part instead (partForm, built above). */}
+        {!editingShown && partForm}
       </div>
 
       {/* Photos: under Parts since the 2026-11 phone sweep — parts are
