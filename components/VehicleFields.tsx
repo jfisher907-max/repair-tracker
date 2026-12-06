@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useId, useRef, useState } from 'react'
+import SuggestInput from '@/components/SuggestInput'
 import { getAccessToken } from '@/lib/supabase'
 import { lineOf, normalizeRegistration, type ServiceLine } from '@/lib/service-line'
 import type { Vehicle } from '@/lib/types'
@@ -80,6 +81,13 @@ const YEARS = Array.from({ length: new Date().getFullYear() + 2 - 1950 }, (_, i)
  *   decoder (the accurate path — it reads the exact vehicle's build data)
  * Suggestion fetches degrade silently; only the explicit VIN decode reports errors.
  *
+ * Keyboard entry (components/SuggestInput): at a desk, typing part of a year,
+ * make, model or engine and pressing Tab completes the field and moves to the
+ * next one. A list is looked up at once when what it depends on is a known
+ * make or model (no typing pause), and a field that Tab left before its list
+ * arrived is completed when the list does. Phones keep the browser's own
+ * suggestions, as before.
+ *
  * Aircraft (AVN-3): a Vehicle / Aircraft pair at the top. Aircraft asks for
  * tail number, year, make, model and serial number — no VIN, no plate, and no
  * NHTSA lookups (they are road-vehicle data). The placeholders name no
@@ -111,55 +119,89 @@ export default function VehicleFields({
   // Road-vehicle makes: fetched when the form shows a vehicle, never for an
   // aircraft (and once only — a list already here is kept).
   const haveMakes = makes.length > 0
+  /** The makes lookup has answered (with a list, an empty one, or a failure). */
+  const [makesSettled, setMakesSettled] = useState(false)
   useEffect(() => {
     if (isAircraft || haveMakes) return
     let cancelled = false
     fetchData({ op: 'makes' })
       .then((d) => {
-        if (!cancelled) setMakes((d.makes as string[]) ?? [])
+        if (cancelled) return
+        setMakes((d.makes as string[]) ?? [])
+        setMakesSettled(true)
       })
-      .catch(() => {})
+      .catch(() => {
+        if (!cancelled) setMakesSettled(true)
+      })
     return () => {
       cancelled = true
     }
   }, [isAircraft, haveMakes])
 
   const { year, make, model } = value
+  const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase()
+
+  // What each list is FOR: the year and make a list of models belongs to, the
+  // year, make and model a list of engines belongs to ('' = no list to fetch).
+  // A list is "on its way" until the lookup for the current key has answered,
+  // which is what lets a field wait for it instead of offering a stale one.
+  const yearOk = !isAircraft && /^\d{4}$/.test(year) && make.trim().length >= 2
+  const modelsKey = yearOk ? `${year}|${make.trim()}` : ''
+  const enginesKey = yearOk && model.trim().length >= 2 ? `${modelsKey}|${model.trim()}` : ''
+  const [modelsFor, setModelsFor] = useState('')
+  const [enginesFor, setEnginesFor] = useState('')
+  // A make or model that is exactly one on the list is finished, not half
+  // typed: its list is fetched at once, without the pause that waits out typing.
+  const makeKnown = makes.some((m) => same(m, make))
+  const modelKnown = models.some((m) => same(m, model))
+
   useEffect(() => {
     setModels([])
-    if (isAircraft || !/^\d{4}$/.test(year) || make.trim().length < 2) return
+    setModelsFor('')
+    if (!modelsKey) return
+    const [forYear, forMake] = modelsKey.split('|')
     let cancelled = false
     const t = setTimeout(() => {
-      fetchData({ op: 'models', year, make: make.trim() })
+      fetchData({ op: 'models', year: forYear, make: forMake })
         .then((d) => {
           // Staleness guard: a slow response for an old make/year must not
           // overwrite the list for what's currently typed.
-          if (!cancelled) setModels((d.models as string[]) ?? [])
+          if (cancelled) return
+          setModels((d.models as string[]) ?? [])
+          setModelsFor(modelsKey)
         })
-        .catch(() => {})
-    }, 400)
+        .catch(() => {
+          if (!cancelled) setModelsFor(modelsKey)
+        })
+    }, makeKnown ? 0 : 400)
     return () => {
       cancelled = true
       clearTimeout(t)
     }
-  }, [isAircraft, year, make])
+  }, [modelsKey, makeKnown])
 
   useEffect(() => {
     setEngines([])
-    if (isAircraft || !/^\d{4}$/.test(year) || make.trim().length < 2 || model.trim().length < 2) return
+    setEnginesFor('')
+    if (!enginesKey) return
+    const [forYear, forMake, ...rest] = enginesKey.split('|')
     let cancelled = false
     const t = setTimeout(() => {
-      fetchData({ op: 'engines', year, make: make.trim(), model: model.trim() })
+      fetchData({ op: 'engines', year: forYear, make: forMake, model: rest.join('|') })
         .then((d) => {
-          if (!cancelled) setEngines((d.engines as string[]) ?? [])
+          if (cancelled) return
+          setEngines((d.engines as string[]) ?? [])
+          setEnginesFor(enginesKey)
         })
-        .catch(() => {})
-    }, 500)
+        .catch(() => {
+          if (!cancelled) setEnginesFor(enginesKey)
+        })
+    }, modelKnown ? 0 : 500)
     return () => {
       cancelled = true
       clearTimeout(t)
     }
-  }, [isAircraft, year, make, model])
+  }, [enginesKey, modelKnown])
 
   async function decodeVin() {
     const vin = latest.current.vin.trim().toUpperCase()
@@ -205,9 +247,27 @@ export default function VehicleFields({
     setDecoding(false)
   }
 
+  // Built on the freshest draft, and that draft is moved on at once: two fields
+  // completed in the same moment (a list arriving for each) must not have the
+  // second write undo the first.
   function set(patch: Partial<VehicleDraft>) {
-    onChange({ ...value, ...patch })
+    const next = { ...latest.current, ...patch }
+    latest.current = next
+    onChange(next)
   }
+
+  const yearField = (
+    <SuggestInput
+      className="input"
+      inputMode="numeric"
+      placeholder="Year"
+      aria-label="Year"
+      nativeListId={`${uid}-years`}
+      options={YEARS}
+      value={value.year}
+      onValue={(v) => set({ year: v })}
+    />
+  )
 
   /** Vehicle | Aircraft — two 44px buttons. Read-only once the vehicle has work. */
   const kindPicker = (
@@ -258,15 +318,7 @@ export default function VehicleFields({
             // Stored uppercase, no spaces (normalizeRegistration) — shown that way as typed.
             onChange={(e) => set({ registration: normalizeRegistration(e.target.value) })}
           />
-          <input
-            className="input"
-            inputMode="numeric"
-            placeholder="Year"
-            aria-label="Year"
-            list={`${uid}-years`}
-            value={value.year}
-            onChange={(e) => set({ year: e.target.value })}
-          />
+          {yearField}
           <input
             className="input"
             placeholder="Make"
@@ -346,27 +398,26 @@ export default function VehicleFields({
         </p>
       )}
       <div className="grid grid-cols-3 gap-2">
-        <input
-          className="input"
-          inputMode="numeric"
-          placeholder="Year"
-          list={`${uid}-years`}
-          value={value.year}
-          onChange={(e) => set({ year: e.target.value })}
-        />
-        <input
+        {yearField}
+        <SuggestInput
           className="input"
           placeholder="Make"
-          list={`${uid}-makes`}
+          aria-label="Make"
+          nativeListId={`${uid}-makes`}
+          options={makes}
+          loading={!makesSettled}
           value={value.make}
-          onChange={(e) => set({ make: e.target.value })}
+          onValue={(v) => set({ make: v })}
         />
-        <input
+        <SuggestInput
           className="input"
           placeholder="Model"
-          list={`${uid}-models`}
+          aria-label="Model"
+          nativeListId={`${uid}-models`}
+          options={models}
+          loading={modelsKey !== '' && modelsFor !== modelsKey}
           value={value.model}
-          onChange={(e) => set({ model: e.target.value })}
+          onValue={(v) => set({ model: v })}
         />
         <input
           className="input"
@@ -374,12 +425,15 @@ export default function VehicleFields({
           value={value.trim}
           onChange={(e) => set({ trim: e.target.value })}
         />
-        <input
+        <SuggestInput
           className="input"
           placeholder="Engine"
-          list={`${uid}-engines`}
+          aria-label="Engine"
+          nativeListId={`${uid}-engines`}
+          options={engines}
+          loading={enginesKey !== '' && enginesFor !== enginesKey}
           value={value.engine}
-          onChange={(e) => set({ engine: e.target.value })}
+          onValue={(v) => set({ engine: v })}
         />
         <input
           className="input"
