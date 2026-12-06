@@ -201,12 +201,17 @@ export default function PublicInvoicePage({ params }: { params: Promise<{ token:
             ` Your ${formatCents(tipThanks)} tip was received too.`}
         </div>
       )}
+      {/* The same band "Checking on your payment…" was in, so the answer lands
+          where the customer was already reading, at the same weight. */}
       {checkoutReturn === 'none' && invoice.status !== 'paid' && (
         <div
-          className="no-print px-4 py-2 text-center text-sm"
-          style={{ background: '#f4f5f8', color: '#2a3040' }}
+          className="no-print px-4 py-3 text-center"
+          role="status"
+          style={{ background: 'rgba(92,168,222,0.14)', color: '#1f4f73' }}
         >
-          No charge was made.
+          <span className="font-semibold">No charge was made.</span>
+          {cardOffer !== 'off' && invoice.status !== 'void' && balanceCents > 0 &&
+            " You can pay below whenever you're ready."}
         </div>
       )}
       {cardOffer !== 'off' && !paymentInFlight && invoice.status !== 'paid' && invoice.status !== 'void' && balanceCents > 0 && (

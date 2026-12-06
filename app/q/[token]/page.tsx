@@ -388,6 +388,18 @@ export default function PublicQuotePage({ params }: { params: Promise<{ token: s
                     <span style={{ color: 'var(--text3)' }}> (of {formatCents(depositDue)})</span>
                   )}
                 </p>
+                {/* Above the button, not under it in small print: it is the
+                    answer to "was I charged?", read before paying again. */}
+                {checkoutReturn === 'none' && (
+                  <p
+                    className="rounded-lg border px-3 py-2 text-sm"
+                    role="status"
+                    style={{ borderColor: 'var(--border)', color: 'var(--text2)' }}
+                  >
+                    <b style={{ color: 'var(--text-heading)' }}>No charge was made.</b>
+                    {cardEnabled && quote.deposit_payable && " You can pay the deposit whenever you're ready."}
+                  </p>
+                )}
                 {cardEnabled && quote.deposit_payable ? (
                   <>
                     {cardOffer === 'test' && <CardTestNote paper="estimate" />}
@@ -402,9 +414,6 @@ export default function PublicQuotePage({ params }: { params: Promise<{ token: s
                     The shop will arrange the deposit with you
                     {quote.business.phone ? ` — ${quote.business.phone}` : ''}.
                   </p>
-                )}
-                {checkoutReturn === 'none' && (
-                  <p className="text-xs" style={{ color: 'var(--text3)' }}>No charge was made.</p>
                 )}
                 {payError && <p className="text-sm" style={{ color: 'var(--red)' }}>{payError}</p>}
                 {cardEnabled && quote.deposit_payable && (
