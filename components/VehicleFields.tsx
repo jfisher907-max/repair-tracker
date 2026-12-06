@@ -85,8 +85,9 @@ const YEARS = Array.from({ length: new Date().getFullYear() + 2 - 1950 }, (_, i)
  * make, model or engine and pressing Tab completes the field and moves to the
  * next one. A list is looked up at once when what it depends on is a known
  * make or model (no typing pause), and a field that Tab left before its list
- * arrived is completed when the list does. Phones keep the browser's own
- * suggestions, as before.
+ * arrived is completed when the list does. The Engine list opens by itself
+ * when the empty field is entered (Down picks a row, Tab takes it; Tab alone
+ * leaves it blank). Phones keep the browser's own suggestions, as before.
  *
  * Aircraft (AVN-3): a Vehicle / Aircraft pair at the top. Aircraft asks for
  * tail number, year, make, model and serial number — no VIN, no plate, and no
@@ -432,6 +433,9 @@ export default function VehicleFields({
           nativeListId={`${uid}-engines`}
           options={engines}
           loading={enginesKey !== '' && enginesFor !== enginesKey}
+          // The engines for this year, make and model show as soon as the
+          // empty field is entered: nobody should have to type "2.5" to see them.
+          openOnEntry
           value={value.engine}
           onValue={(v) => set({ engine: v })}
         />

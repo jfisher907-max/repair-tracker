@@ -21,6 +21,13 @@ type Props = Omit<React.InputHTMLAttributes<HTMLInputElement>, 'value' | 'onChan
   loading?: boolean
   /** A <datalist> holding the same options, for a touch-first device. */
   nativeListId: string
+  /**
+   * Show the options as soon as the field is entered EMPTY, by Tab or by a
+   * click, with no typing (the engine list: its options start with numbers
+   * nobody wants to type). Nothing is marked until a key picks a row, so Tab
+   * alone still leaves the field blank.
+   */
+  openOnEntry?: boolean
 }
 
 /**
@@ -37,6 +44,10 @@ type Props = Omit<React.InputHTMLAttributes<HTMLInputElement>, 'value' | 'onChan
  * a form that is already filled in changes nothing; and never for an emptied
  * field, so a field can be cleared and left blank.
  *
+ * With openOnEntry the list also shows itself when the field is entered empty.
+ * The same rule holds: no row is marked until Down (or typing) picks one, so
+ * Tab straight through leaves the field blank rather than taking the first row.
+ *
  * Tab can outrun a list that is still loading (models wait on the make,
  * engines on the model). A field left with typed text that nothing fitted yet
  * remembers it, and is completed when a list arrives that has exactly one
@@ -52,10 +63,12 @@ export default function SuggestInput({
   options,
   loading = false,
   nativeListId,
+  openOnEntry = false,
   onKeyDown,
   onFocus,
   onBlur,
   onClick,
+  onMouseDown,
   ...rest
 }: Props) {
   const touchFirst = useSyncExternalStore(
@@ -70,6 +83,8 @@ export default function SuggestInput({
   const typedHere = useRef(false)
   /** Esc, or stepping the mark off the list, said: keep what I typed. */
   const keptAsTyped = useRef(false)
+  /** The mouse press now under way is the one that enters the field. */
+  const pressEnters = useRef(false)
   const [open, setOpen] = useState(false)
   /** The marked row; -1 marks nothing. */
   const [active, setActive] = useState(-1)
@@ -168,15 +183,30 @@ export default function SuggestInput({
           typedHere.current = false
           keptAsTyped.current = false
           setAwaiting(null)
+          // Entered empty: show what there is to choose from, marking nothing.
+          // If the list is still on its way, it shows when it arrives.
+          if (openOnEntry && !touchFirst && !value.trim()) {
+            setActive(-1)
+            setOpen(true)
+          }
           onFocus?.(e)
         }}
         onBlur={(e) => {
           setOpen(false)
           onBlur?.(e)
         }}
+        onMouseDown={(e) => {
+          pressEnters.current = document.activeElement !== inputRef.current
+          onMouseDown?.(e)
+        }}
         onClick={(e) => {
           onClick?.(e)
+          const entered = pressEnters.current
+          pressEnters.current = false
           if (touchFirst) return
+          // The click that entered the field has already opened its list
+          // (openOnEntry): toggling here would shut it again at once.
+          if (entered && openOnEntry && !value.trim()) return
           // A click shows the list; it marks a row only if this visit typed one.
           setActive(typedHere.current ? 0 : -1)
           setOpen((was) => !was)
