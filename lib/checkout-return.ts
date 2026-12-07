@@ -119,34 +119,67 @@ const SESSION_ID = /^cs_(test|live)_[A-Za-z0-9]+$/
 /**
  * When Stripe could not be asked what became of a checkout: how long the page
  * waits before each time it asks again by itself. Three quick tries for a
- * blip, then slower for about eleven minutes. The page also asks at once when
- * the phone gets its signal back or the customer returns to the tab.
+ * blip, then slower; the last wait is used from then on, so the page keeps
+ * asking for as long as it is open and says it "keeps trying". The page also
+ * asks at once when the phone gets its signal back or the customer returns to
+ * the tab.
  */
 const ASK_AGAIN_WAITS_MS: readonly number[] = [
   3000, 3000, 3000, 15000, 15000, 15000, 15000,
   60000, 60000, 60000, 60000, 60000, 60000, 60000, 60000, 60000, 60000,
+  300000,
 ]
 /** How long the page waits for an answer about a checkout, and for one to open
  *  (longer than the server's own two tries at Stripe: see the session route). */
 const ASK_LIMIT_MS = 20000
 export const OPEN_LIMIT_MS = 25000
+/** How long a re-read of the document may hold up the next question to Stripe. */
+const REREAD_LIMIT_MS = 15000
 /** What a customer reads when the checkout could not be opened and the server
  *  gave no reason of its own (it did not answer at all, or not in words). */
 export const CHECKOUT_NOT_OPENED = 'The card checkout could not be opened. Please try again in a minute.'
 
+/** What one of this site's own routes answered: whether it said yes, its
+ *  status, and its JSON (null when the answer was not JSON at all). */
+export type RouteAnswer = { ok: boolean; status: number; body: unknown }
+
 /**
- * `fetch` that gives up after `ms`, so a page is never left on "Opening secure
- * checkout…" or "Checking on your payment…" for as long as a stalled
- * connection cares to last. Giving up rejects, like any other failed request.
+ * `fetch` of one of this site's JSON routes that gives up after `ms`, so a page
+ * is never left on "Opening secure checkout…" or "Checking on your payment…"
+ * for as long as a stalled connection cares to last. The limit covers the
+ * whole answer, the body included: headers can arrive and the rest never
+ * follow. Giving up rejects, like any other failed request.
  */
-export async function fetchWithLimit(url: string, ms: number, init?: RequestInit): Promise<Response> {
+export async function fetchJsonWithLimit(url: string, ms: number, init?: RequestInit): Promise<RouteAnswer> {
   const control = new AbortController()
   const timer = setTimeout(() => control.abort(), ms)
   try {
-    return await fetch(url, { ...init, signal: control.signal })
+    const res = await fetch(url, { ...init, signal: control.signal })
+    let body: unknown = null
+    try {
+      body = await res.json()
+    } catch (e) {
+      // Out of time while the body was still arriving: no answer at all.
+      if (control.signal.aborted) throw e
+      // An answer that is not JSON (a server fault page): no body.
+    }
+    return { ok: res.ok, status: res.status, body }
   } finally {
     clearTimeout(timer)
   }
+}
+
+/** Waits for `work`, but no longer than `ms`. The work is not stopped: it is
+ *  only no longer waited for. Never rejects. */
+function waitAtMost(work: Promise<void> | void, ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms)
+    const done = () => {
+      clearTimeout(timer)
+      resolve()
+    }
+    Promise.resolve(work).then(done, done)
+  })
 }
 
 /**
@@ -330,27 +363,38 @@ export function useCheckoutReturn(opts: {
       current = mine
       setState('checking')
 
+      /** Read the document again. Waited for, but not for ever: a re-read that
+       *  stalls must not keep the next question to Stripe from being asked. */
       async function safeReload() {
         if (mine.cancelled) return
-        await reloadRef.current()
+        await waitAtMost(reloadRef.current(), REREAD_LIMIT_MS)
       }
 
       async function ask(): Promise<SessionStateAnswer> {
         try {
-          const res = await fetchWithLimit(
+          return await fetchJsonWithLimit(
             `/api/pay/session-state?cs=${encodeURIComponent(cs)}&token=${encodeURIComponent(token)}&kind=${kind}`,
             ASK_LIMIT_MS,
           )
-          const body: unknown = await res.json().catch(() => null)
-          return { ok: res.ok, status: res.status, body }
         } catch {
           // Could not reach the server: stateFromAnswer(null) says so.
           return null
         }
       }
 
-      /** Keep or drop this browser's notes, and show what the answer means. */
-      function take(next: ReturnType<typeof stateFromAnswer>) {
+      /**
+       * Keep or drop this browser's notes, and show what the answer means.
+       *
+       * Returns another checkout of this document that must be asked about
+       * before the page may say anything, when there is one: no money moved on
+       * THIS checkout, but this browser still has a note about a different one
+       * (paid in another tab and not yet seen on the job, or opened in this tab
+       * and not heard about). That one decides what the page may offer, so the
+       * words on screen are left as they are ("Checking…") instead of reading
+       * "No charge was made", with a live pay button, for the moment between
+       * the two questions. Each answer drops its own note, so the chain ends.
+       */
+      function take(next: ReturnType<typeof stateFromAnswer>): { cs: string; waitedBefore: boolean } | null {
         // Each note is dropped only by an answer about the checkout it names:
         // an answer about some other session (a hand-made link) clears nothing.
         if (next.remember) setRemembered(kind, token, cs)
@@ -359,44 +403,43 @@ export function useCheckoutReturn(opts: {
         // note about this checkout has done its work.
         if (opened(kind, token) === cs) setOpened(kind, token, null)
         if (next.tipCents > 0) onTipRef.current?.(next.tipCents)
+        if (next.state === 'idle' || next.state === 'none') {
+          const waiting = remembered(kind, token)
+          const other = [waiting, opened(kind, token)].find((id) => id && id !== cs)
+          if (other) return { cs: other, waitedBefore: other === waiting }
+        }
         // Still not in the ledger on a later visit: no "will update in a moment"
         // a second time, straight to the words that say what is going on.
         setState(next.state === 'paid' && waitedBefore ? 'unposted' : next.state)
+        return null
       }
 
       async function run() {
         let next = stateFromAnswer(await ask())
-        if (mine.cancelled) return
-        take(next)
-        await safeReload()
-        // Could not ask: keep trying before leaving it there. Someone who backed
-        // out without paying would otherwise read "please do not pay again",
-        // with no pay button, until they thought to reload the page. The words
-        // on screen stay as they are meanwhile, and change only when there is
-        // an answer.
-        for (let again = 0; next.state === 'unconfirmed' && again < ASK_AGAIN_WAITS_MS.length; again++) {
-          await waitOrWake(ASK_AGAIN_WAITS_MS[again])
+        for (let asked = 0; ; asked++) {
           if (mine.cancelled) return
-          const later = stateFromAnswer(await ask())
-          if (mine.cancelled) return
-          if (later.state === 'unconfirmed') continue
-          next = later
-          take(next)
+          const other = take(next)
+          if (other) {
+            reconcile(other.cs, other.waitedBefore)
+            return
+          }
+          // The document is read again after EVERY question, answered or not.
+          // When Stripe cannot be asked, the shop's own ledger often still can:
+          // a payment the webhook has written then shows as paid on the page
+          // while "could not check" would otherwise stand over it.
           await safeReload()
+          if (mine.cancelled) return
+          if (next.state !== 'unconfirmed') break
+          // Could not ask: keep trying. Someone who backed out without paying
+          // would otherwise read "please do not pay again", with no pay button,
+          // until they thought to reload the page. The words on screen stay as
+          // they are meanwhile, and change only when there is an answer.
+          await waitOrWake(ASK_AGAIN_WAITS_MS[Math.min(asked, ASK_AGAIN_WAITS_MS.length - 1)])
+          if (mine.cancelled) return
+          next = stateFromAnswer(await ask())
         }
-        if (mine.cancelled) return
-        if (next.state === 'idle' || next.state === 'none') {
-          // No money moved on this checkout, and the document on screen is
-          // already right. But if this browser still has a note about a
-          // DIFFERENT checkout of this document (paid in another tab and not
-          // yet seen on the job, or opened in this tab and not heard about),
-          // that one decides what the page may offer. Each answer drops its
-          // own note (take), so this comes to an end.
-          const waiting = remembered(kind, token)
-          const other = [waiting, opened(kind, token)].find((id) => id && id !== cs)
-          if (other) reconcile(other, other === waiting)
-          return
-        }
+        // No money moved on this checkout, and the document on screen is right.
+        if (next.state === 'idle' || next.state === 'none') return
         // The ledger write (ours or the webhook's) is async relative to the
         // redirect; re-read a few times so the figures on screen catch up.
         let tries = 0

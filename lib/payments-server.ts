@@ -260,6 +260,8 @@ export async function recordCheckoutSession(
   let settledUsd: number | null = null
   let takenBack = false
   let lookFailed = false
+  /** The look failed because Stripe will not let this key make it at all. */
+  let lookRefused = false
   try {
     if (paymentIntentId) {
       let intent: Stripe.PaymentIntent
@@ -295,7 +297,12 @@ export async function recordCheckoutSession(
     // It is said in the log, because without the look there is no fee and no
     // refund check, and until now nothing said so.
     lookFailed = true
-    console.error(`[card] could not look at the charge behind ${externalRef}: ${said(e)}`)
+    lookRefused = stripeRefused(e)
+    console.error(
+      lookRefused
+        ? `[card] Stripe will not let this key look at the charge behind ${externalRef}, so it is written with no fee and no refund check: ${said(e)}`
+        : `[card] could not look at the charge behind ${externalRef}: ${said(e)}`,
+    )
   }
 
   // A checkout stays "paid" in Stripe for ever, also after its charge has been
@@ -316,7 +323,13 @@ export async function recordCheckoutSession(
   // link can ask for it to be recorded at a moment Stripe is slow. So an old
   // payment that is not in the ledger waits until Stripe can be asked. Stripe
   // sends its report again, and a later visit asks again.
-  if (lookFailed && paymentIntentId && notNew(session) && (await paymentInLedger(externalRef)) !== true) {
+  //
+  // Not when Stripe REFUSED the look (the key has no leave to make it): then
+  // waiting never ends, and a real payment would never be written. Nobody
+  // outside can bring a refusal about, as they can a slow moment, so it is
+  // written as a new payment is. The refund check is simply off with such a
+  // key, and the log line above says so each time.
+  if (lookFailed && !lookRefused && paymentIntentId && notNew(session) && (await paymentInLedger(externalRef)) !== true) {
     return {
       ok: false,
       error: 'could not look at the charge in Stripe, and this is not a new checkout, so it waits until the look works',

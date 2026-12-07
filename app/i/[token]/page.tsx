@@ -10,7 +10,7 @@ import {
   CHECKOUT_NOT_OPENED,
   OPEN_LIMIT_MS,
   asSentence,
-  fetchWithLimit,
+  fetchJsonWithLimit,
   leaveForCheckout,
   returnWords,
   useCheckoutReturn,
@@ -18,6 +18,7 @@ import {
 } from '@/lib/checkout-return'
 import { checkoutHeaders, useCardOffer } from '@/lib/card-offer'
 import { CARD_MIN_CENTS, tipOfPick, type TipPick } from '@/lib/card-tip'
+import { isLinkToken } from '@/lib/link-token'
 import CardTestNote from '@/components/public/CardTestNote'
 import SharedPhotos from '@/components/public/SharedPhotos'
 import TipPicker from '@/components/public/TipPicker'
@@ -89,45 +90,62 @@ export default function PublicInvoicePage({ params }: { params: Promise<{ token:
   const [paying, setPaying] = useState(false)
   const [payError, setPayError] = useState<string | null>(null)
 
-  const reload = useCallback(() => {
-    supabase.rpc('get_public_invoice', { token }).then(({ data, error }) => {
-      if (data && !error) {
-        setInvoice(data as PublicInvoice)
-        setFailedReads(0)
-        return
-      }
-      // The database answered and there is no such invoice (a bad link, or one
-      // voided since): say so.
-      if (!error) {
-        setInvoice('missing')
-        return
-      }
-      // A read that FAILED says nothing about the invoice. One already on
-      // screen stays there; with nothing on screen the page says it could not
-      // load, and tries again (below). The page is read on a phone just back
-      // from Stripe's page as often as not, and a dropped connection then must
-      // not read as "this link isn't valid" to someone who has just paid.
-      setInvoice((was) => (was === null || was === 'unreachable' ? 'unreachable' : was))
-      setFailedReads((n) => n + 1)
-    })
+  // Async, and its promise is the read: the return-from-checkout hook waits
+  // for it before it asks Stripe again.
+  const reload = useCallback(async () => {
+    // Not a link this site ever sent (mistyped, cut off): nothing to read.
+    if (!isLinkToken(token)) {
+      setInvoice('missing')
+      return
+    }
+    const { data, error } = await supabase.rpc('get_public_invoice', { token })
+    if (data && !error) {
+      setInvoice(data as PublicInvoice)
+      setFailedReads(0)
+      return
+    }
+    // The database answered and there is no such invoice (a bad link, or one
+    // voided since): say so.
+    if (!error) {
+      setInvoice('missing')
+      return
+    }
+    // A read that FAILED says nothing about the invoice. One already on
+    // screen stays there; with nothing on screen the page says it could not
+    // load, and tries again (below). The page is read on a phone just back
+    // from Stripe's page as often as not, and a dropped connection then must
+    // not read as "this link isn't valid" to someone who has just paid.
+    setInvoice((was) => (was === null || was === 'unreachable' ? 'unreachable' : was))
+    setFailedReads((n) => n + 1)
   }, [token])
 
   useEffect(() => {
-    reload()
+    // reload is async: its setState runs when the read comes back (or, for a
+    // token that is no token, on the next tick), not in this effect's body.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    void reload()
   }, [reload])
 
   // Could not load and nothing to show: read again by itself a few times.
   useEffect(() => {
     if (invoice !== 'unreachable' || failedReads > READ_AGAIN_TIMES) return
-    const timer = setTimeout(reload, READ_AGAIN_MS)
+    const timer = setTimeout(() => void reload(), READ_AGAIN_MS)
     return () => clearTimeout(timer)
   }, [invoice, failedReads, reload])
 
+  // The report link is asked for once the invoice itself has been read, not
+  // at the moment the page opens: on a connection that was down just then, a
+  // question asked once at the start was lost and the link never appeared.
+  const invoiceRead = !!invoice && invoice !== 'missing' && invoice !== 'unreachable'
   useEffect(() => {
-    supabase.rpc('get_invoice_inspection_token', { token }).then(({ data, error }) => {
-      if (!error && typeof data === 'string') setReportToken(data)
-    })
-  }, [token])
+    if (!invoiceRead) return
+    supabase.rpc('get_invoice_inspection_token', { token }).then(
+      ({ data, error }) => {
+        if (!error && typeof data === 'string') setReportToken(data)
+      },
+      () => {},
+    )
+  }, [token, invoiceRead])
 
   // Back from Checkout: confirm with Stripe directly (the webhook can land
   // a beat after the customer does), then let the balance catch up. While
@@ -152,18 +170,18 @@ export default function PublicInvoicePage({ params }: { params: Promise<{ token:
     setPayError(null)
     let refusal = CHECKOUT_NOT_OPENED
     try {
-      const res = await fetchWithLimit('/api/pay/session', OPEN_LIMIT_MS, {
+      const res = await fetchJsonWithLimit('/api/pay/session', OPEN_LIMIT_MS, {
         method: 'POST',
         headers: await checkoutHeaders(cardOffer),
         // The bill's amount is never sent: the server reads it from the
         // invoice. The tip is the one figure that is the customer's to name.
         body: JSON.stringify(tipCents > 0 ? { token, tipCents } : { token }),
       })
-      // An answer that is not JSON (a server fault page) is a failure too, in
-      // plain words rather than a parser's.
-      const body = await res.json().catch(() => null)
-      if (res.ok && body?.url) {
-        leaveForCheckout('invoice', token, body)
+      // An answer that is not JSON (a server fault page) has no body here, and
+      // is a failure too, in plain words rather than a parser's.
+      const body = res.body as { url?: unknown; cs?: unknown; error?: unknown } | null
+      if (res.ok && typeof body?.url === 'string' && body.url) {
+        leaveForCheckout('invoice', token, { url: body.url, cs: body.cs })
         return
       }
       // The server's own reason, when it gave one.
@@ -172,7 +190,7 @@ export default function PublicInvoicePage({ params }: { params: Promise<{ token:
       // meanwhile, or the balance moved: 409; voided meanwhile, which the
       // server reads as no such invoice: 404). Read it again, so the page
       // stops offering what the server will not do.
-      if (res.status === 409 || res.status === 404) reload()
+      if (res.status === 409 || res.status === 404) void reload()
     } catch {
       // No answer at all (no signal, a dropped connection, or no answer in
       // time). The browser's own words for that ("Failed to fetch") are not

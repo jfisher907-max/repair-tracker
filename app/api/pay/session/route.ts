@@ -322,6 +322,9 @@ export async function POST(request: Request) {
     // answer from Stripe's memory is looked up as it stands now.
     let session = await open(idempotencyKey)
     let paidAlready: string | null = null
+    /** The remembered checkout could not be looked up, so whether the one
+     *  handed back is the open one is not known. */
+    let notLookedUp = false
     for (let hop = 0; wasReplayed(session, askedAt); hop++) {
       let now: Stripe.Checkout.Session
       try {
@@ -331,6 +334,7 @@ export async function POST(request: Request) {
         // before the look existed: for a repeat tap, by far the usual reason
         // for a remembered answer, that is the open checkout and it is right.
         console.error(`[card] could not look up a remembered checkout: ${e instanceof Error ? e.message : String(e)}`)
+        notLookedUp = true
         break
       }
       // Still open: the repeat tap. Hand the same one back.
@@ -361,9 +365,12 @@ export async function POST(request: Request) {
     if (!session.url) throw new Error('Stripe returned no checkout URL')
     // One open checkout per document: close the earlier ones once the customer
     // has their answer (lib/card-guard). A repeat tap gets this same session
-    // back, and it is the one left open.
+    // back, and it is the one left open. Not when the remembered checkout
+    // could not be looked up: if it is the closed one after all, "the others"
+    // would be the customer's open checkout, and nothing is closed on a guess.
+    // (For the repeat tap the first tap has already closed the earlier ones.)
     const opened = session.id
-    after(() => expireOtherCheckouts(stripe, opened, doc))
+    if (!notLookedUp) after(() => expireOtherCheckouts(stripe, opened, doc))
     // The session id goes back with the URL (which already carries it) so the
     // page can ask what became of this checkout if the customer returns by the
     // browser's back button, which tells it nothing (lib/checkout-return).

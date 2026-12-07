@@ -99,9 +99,11 @@ export async function POST(request: Request) {
   // Paid and on the job: any other checkout still open for the same document
   // is for a bill that is settled now. Closed here as well as when a checkout
   // opens, for the one that was opened while this payment was being made (two
-  // people holding the same link).
+  // people holding the same link). Only by the call that wrote the payment
+  // (this one, or the customer's return page when it got there first): a
+  // report Stripe sends again later must not close a checkout opened since.
   const doc = cardDocOf(session.metadata)
-  if (doc) after(() => expireOtherCheckouts(stripe, session.id, doc))
+  if (doc && !result.duplicate) after(() => expireOtherCheckouts(stripe, session.id, doc))
   // Recorded. If it landed somewhere that needs the owner's eye (the invoice
   // was already paid, or voided, or its job is deleted), he gets an email.
   // Looked at on every delivery, not only the first write: the customer's

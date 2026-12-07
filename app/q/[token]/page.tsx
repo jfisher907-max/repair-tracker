@@ -11,7 +11,7 @@ import {
   CHECKOUT_NOT_OPENED,
   OPEN_LIMIT_MS,
   asSentence,
-  fetchWithLimit,
+  fetchJsonWithLimit,
   leaveForCheckout,
   returnWords,
   useCheckoutReturn,
@@ -19,6 +19,7 @@ import {
 } from '@/lib/checkout-return'
 import { checkoutHeaders, useCardOffer } from '@/lib/card-offer'
 import { CARD_MIN_CENTS } from '@/lib/card-tip'
+import { isLinkToken } from '@/lib/link-token'
 import CardTestNote from '@/components/public/CardTestNote'
 import SharedPhotos from '@/components/public/SharedPhotos'
 import { PAPER, lineOf, marksOf, type ServiceLine } from '@/lib/service-line'
@@ -63,6 +64,9 @@ interface PublicQuote {
 /** A first read that fails is tried again by itself: how often, how far apart. */
 const READ_AGAIN_TIMES = 5
 const READ_AGAIN_MS = 3000
+/** How long the page waits for the shop's server to take an approval or a
+ *  decline before it says the answer could not be sent. */
+const RESPOND_LIMIT_MS = 30000
 
 /**
  * PUBLIC page — no login. The unguessable token in the URL is the only key,
@@ -92,6 +96,11 @@ export default function PublicQuotePage({ params }: { params: Promise<{ token: s
   const [payError, setPayError] = useState<string | null>(null)
 
   const load = useCallback(async () => {
+    // Not a link this site ever sent (mistyped, cut off): nothing to read.
+    if (!isLinkToken(token)) {
+      setQuote('missing')
+      return
+    }
     // Fire-and-forget: stamps first-view time so the shop can tell "never
     // opened it" from "opened it and went quiet". Must never block the page.
     supabase.rpc('mark_quote_viewed', { token }).then(
@@ -144,16 +153,16 @@ export default function PublicQuotePage({ params }: { params: Promise<{ token: s
     setPayError(null)
     let refusal = CHECKOUT_NOT_OPENED
     try {
-      const res = await fetchWithLimit('/api/pay/session', OPEN_LIMIT_MS, {
+      const res = await fetchJsonWithLimit('/api/pay/session', OPEN_LIMIT_MS, {
         method: 'POST',
         headers: await checkoutHeaders(cardOffer),
         body: JSON.stringify({ quoteToken: token }),
       })
-      // An answer that is not JSON (a server fault page) is a failure too, in
-      // plain words rather than a parser's.
-      const body = await res.json().catch(() => null)
-      if (res.ok && body?.url) {
-        leaveForCheckout('quote', token, body)
+      // An answer that is not JSON (a server fault page) has no body here, and
+      // is a failure too, in plain words rather than a parser's.
+      const body = res.body as { url?: unknown; cs?: unknown; error?: unknown } | null
+      if (res.ok && typeof body?.url === 'string' && body.url) {
+        leaveForCheckout('quote', token, { url: body.url, cs: body.cs })
         return
       }
       // The server's own reason, when it gave one.
@@ -277,14 +286,19 @@ export default function PublicQuotePage({ params }: { params: Promise<{ token: s
     if (!confirm(`${verb} this ${paper.quoteLower}${detail}?${deposit}`)) return
     setResponding(true)
     // What the customer reads if the answer does not go through. It starts as
-    // the words for no answer at all (no signal, a dropped connection): the
-    // browser's own ("Failed to fetch") are not for a customer.
+    // the words for no answer at all (no signal, a dropped connection, or no
+    // answer in time): the browser's own ("Failed to fetch") are not for a
+    // customer.
     let problem: string | null = 'Your answer could not be sent. Please check your connection and try again.'
     // Through the server, so the IP and browser are observed rather than
     // self-reported by the page making the claim.
     try {
       const declinedIds = loaded ? loaded.lines.filter((l) => unchecked[l.id]).map((l) => l.id) : []
-      const res = await fetch('/api/quote/respond', {
+      // With a time limit, so the buttons are never left on "…" for as long as
+      // a stalled connection lasts. If the answer did reach the server and
+      // only its reply was lost, sending it again is answered 409, and the
+      // page reads the estimate again (below).
+      const res = await fetchJsonWithLimit('/api/quote/respond', RESPOND_LIMIT_MS, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -295,9 +309,9 @@ export default function PublicQuotePage({ params }: { params: Promise<{ token: s
           declinedIds: response === 'approved' ? declinedIds : [],
         }),
       })
-      // An answer that is not JSON (a server fault page) is a failure too, in
-      // plain words rather than a parser's.
-      const body = await res.json().catch(() => null)
+      // An answer that is not JSON (a server fault page) has no body here, and
+      // is a failure too, in plain words rather than a parser's.
+      const body = res.body as { error?: unknown } | null
       if (res.ok) {
         problem = null
         await load()

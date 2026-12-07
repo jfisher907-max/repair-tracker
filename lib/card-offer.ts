@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useState } from 'react'
+import { fetchJsonWithLimit } from './checkout-return'
 import { getAccessToken, hasStoredSession } from './supabase'
 
 /**
@@ -19,9 +20,11 @@ import { getAccessToken, hasStoredSession } from './supabase'
  */
 export type CardOffer = 'off' | 'live' | 'test'
 
-/** A failed read of whether cards are on is tried again: how often, how far apart. */
+/** A failed read of whether cards are on is tried again: how often, how far
+ *  apart, and how long one read may take before it counts as failed. */
 const STATUS_AGAIN_TIMES = 3
 const STATUS_AGAIN_MS = 2000
+const STATUS_LIMIT_MS = 10000
 
 export function useCardOffer(): CardOffer {
   const [offer, setOffer] = useState<CardOffer>('off')
@@ -31,16 +34,16 @@ export function useCardOffer(): CardOffer {
     // One read that fails (a blip as the page opens on a phone) used to leave
     // the page with no pay button for the whole visit and nothing to say why.
     // It is read again a couple of times before that is taken as the answer.
+    // A read that stalls counts as failed too, so the next try is not kept
+    // waiting behind it.
     const read = (triesLeft: number) => {
-      fetch('/api/pay/status')
+      fetchJsonWithLimit('/api/pay/status', STATUS_LIMIT_MS)
         .then((r) => {
-          if (!r.ok) throw new Error('no answer')
-          return r.json()
-        })
-        .then((b) => {
+          const b = r.body as { enabled?: unknown; ownerTest?: unknown } | null
+          if (!r.ok || !b || typeof b !== 'object') throw new Error('no answer')
           if (gone) return
-          if (b.enabled) setOffer('live')
-          else if (b.ownerTest && hasStoredSession()) setOffer('test')
+          if (b.enabled === true) setOffer('live')
+          else if (b.ownerTest === true && hasStoredSession()) setOffer('test')
         })
         .catch(() => {
           if (!gone && triesLeft > 0) timer = setTimeout(() => read(triesLeft - 1), STATUS_AGAIN_MS)
