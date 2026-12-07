@@ -7,8 +7,8 @@ offered a card button depends on which Stripe keys the site holds:
 |---|---|---|
 | none | no button | no button |
 | **test** keys | no button | a **Test: pay … by card** button with a note |
-| **live** keys, `CARD_PAYMENTS_PAUSED = true` | no button | no button |
-| **live** keys, pause off | **Pay … by card** | the same button customers get |
+| **live** keys | **Pay … by card** | the same button customers get |
+| **live** keys, `CARD_PAYMENTS_PAUSED` set back to `true` | no button | no button |
 
 Settings → **Card payments** says which of these the site is in.
 
@@ -103,14 +103,18 @@ the ledger like any other. Use a test customer and delete the rows afterward.
 
 ## 5. Go live
 
+The pause (`CARD_PAYMENTS_PAUSED` in `lib/payments-server.ts`) is off, so the
+keys alone decide what customers are offered: nothing while the site holds
+test keys, the card button once it holds live ones.
+
 In the Stripe account's **live** mode, make a webhook destination exactly as in
 step 3 and a restricted key with the four rows from step 2. Put the live key
-and the live signing secret in Vercel and redeploy. The site then reads "Live"
-and still offers customers nothing, because the pause is on.
+and the live signing secret in Vercel, in place of the test ones, and redeploy.
+From that redeploy Settings → Card payments reads "Live" and every unpaid
+invoice link shows the button.
 
-Then set `CARD_PAYMENTS_PAUSED` to `false` in `lib/payments-server.ts` and ship
-it. Settings → Card payments reads "Live" and every unpaid invoice link shows
-the button.
+To stop card payments again without touching the keys, set
+`CARD_PAYMENTS_PAUSED` back to `true` and ship it.
 
 Stripe does not allow a live test with a real card, but the live key and the
 live signing secret can both be proven before any customer pays, with no

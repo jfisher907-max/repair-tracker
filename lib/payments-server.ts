@@ -36,9 +36,13 @@ export function cardPaymentsConfigured(): boolean {
  * /api/pay/session refuses to open a checkout for them. The webhook and
  * return-reconcile paths keep working so anything already in flight still
  * records.
- * Flip to false (one line) to turn card payments on once the live keys are in.
+ *
+ * It is off. What customers are offered now follows the keys alone: nothing
+ * on Stripe's test keys, the card button on live keys (cardPaymentsOffered).
+ * Set it back to true (one line) to stop card payments without touching the
+ * keys.
  */
-export const CARD_PAYMENTS_PAUSED = true
+export const CARD_PAYMENTS_PAUSED = false
 
 /**
  * Whether CUSTOMERS may start a card payment right now: only on Stripe's live
