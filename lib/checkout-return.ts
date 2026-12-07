@@ -39,19 +39,35 @@ export function stateFromAnswer(answer: SessionStateAnswer): {
   remember: boolean
   tipCents: number
 } {
-  // Our own server did not answer, or answered with a fault: unknown, ask again.
-  if (!answer || (!answer.ok && answer.status >= 500)) {
-    return { state: 'unconfirmed', remember: true, tipCents: 0 }
+  const unknown = { state: 'unconfirmed', remember: true, tipCents: 0 } as const
+  const nothingMoved = { state: 'idle', remember: false, tipCents: 0 } as const
+  // Our own server did not answer: unknown, ask again.
+  if (!answer) return unknown
+  const body =
+    answer.body && typeof answer.body === 'object'
+      ? (answer.body as {
+          enabled?: unknown
+          error?: unknown
+          status?: unknown
+          payment_status?: unknown
+          recorded?: unknown
+          tip_cents?: unknown
+        })
+      : null
+  if (!answer.ok) {
+    // "Nothing moved" is said only by this site's own route, in its own words:
+    // 404 (not a checkout of this document) or 400 (not a checkout id at all).
+    // Anything else that is not a yes says nothing about the money: a fault, a
+    // time-out, or a refusal from in front of the site (a rate limit, a
+    // "checking your browser" page). Reading those as "nothing moved" would
+    // put the pay button back over a payment Stripe may have taken.
+    const ours = (answer.status === 404 || answer.status === 400) && typeof body?.error === 'string'
+    return ours ? nothingMoved : unknown
   }
-  const body = (answer.body ?? {}) as {
-    enabled?: unknown
-    status?: unknown
-    payment_status?: unknown
-    recorded?: unknown
-    tip_cents?: unknown
-  }
-  // Not a checkout of this document (or cards are not set up): nothing moved.
-  if (!answer.ok || !body.enabled) return { state: 'idle', remember: false, tipCents: 0 }
+  // A yes that is not this route's answer at all: unknown as well.
+  if (!body || typeof body.enabled !== 'boolean') return unknown
+  // Cards are not set up on this server: nothing moved.
+  if (!body.enabled) return nothingMoved
   // Paid, then refunded or disputed in Stripe: nothing to thank anyone for and
   // nothing to wait on. The document is shown as the shop's ledger has it.
   if (body.payment_status === 'refunded') return { state: 'idle', remember: false, tipCents: 0 }
@@ -78,7 +94,13 @@ export function returnWords(state: CheckoutReturnState, what: 'payment' | 'depos
     case 'processing':
       return 'Your payment is processing — this page will update once it clears.'
     case 'unconfirmed':
-      return `We could not check on your ${what} just now. If you finished paying, it will show here soon. Please do not pay again before it does.`
+      // For both people who can be reading it: the one who paid, and the one
+      // who backed out and is waiting for the pay button to come back.
+      return (
+        `We could not check on your ${what} just now, and this page keeps trying. ` +
+        'If you finished paying, it will show here soon. Please do not pay again before it does. ' +
+        'If you did not finish, nothing was charged, and you can pay once this message clears.'
+      )
     case 'unposted':
       return (
         `✓ Your ${what} went through — thank you. It has not shown up on this ${paper} yet. Please do not pay again. ` +
@@ -94,16 +116,74 @@ export function returnWords(state: CheckoutReturnState, what: 'payment' | 'depos
 }
 
 const SESSION_ID = /^cs_(test|live)_[A-Za-z0-9]+$/
-/** When Stripe could not be asked what became of a checkout: how many more
- *  times the page asks by itself, and how long it waits between them. */
-const ASK_AGAIN_TIMES = 3
-const ASK_AGAIN_MS = 3000
+/**
+ * When Stripe could not be asked what became of a checkout: how long the page
+ * waits before each time it asks again by itself. Three quick tries for a
+ * blip, then slower for about eleven minutes. The page also asks at once when
+ * the phone gets its signal back or the customer returns to the tab.
+ */
+const ASK_AGAIN_WAITS_MS: readonly number[] = [
+  3000, 3000, 3000, 15000, 15000, 15000, 15000,
+  60000, 60000, 60000, 60000, 60000, 60000, 60000, 60000, 60000, 60000,
+]
+/** How long the page waits for an answer about a checkout, and for one to open
+ *  (longer than the server's own two tries at Stripe: see the session route). */
+const ASK_LIMIT_MS = 20000
+export const OPEN_LIMIT_MS = 25000
 /** What a customer reads when the checkout could not be opened and the server
  *  gave no reason of its own (it did not answer at all, or not in words). */
 export const CHECKOUT_NOT_OPENED = 'The card checkout could not be opened. Please try again in a minute.'
+
+/**
+ * `fetch` that gives up after `ms`, so a page is never left on "Opening secure
+ * checkout…" or "Checking on your payment…" for as long as a stalled
+ * connection cares to last. Giving up rejects, like any other failed request.
+ */
+export async function fetchWithLimit(url: string, ms: number, init?: RequestInit): Promise<Response> {
+  const control = new AbortController()
+  const timer = setTimeout(() => control.abort(), ms)
+  try {
+    return await fetch(url, { ...init, signal: control.signal })
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/**
+ * A reason the server gave, as a sentence a customer reads: the routes answer
+ * in fragments ("this invoice is already paid").
+ */
+export function asSentence(words: string): string {
+  const text = words.trim()
+  if (!text) return text
+  const capital = text.charAt(0).toUpperCase() + text.slice(1)
+  return /[.!?…]$/.test(capital) ? capital : `${capital}.`
+}
+
+/** Resolves after `ms`, or sooner when the device comes back online or the
+ *  customer returns to this tab: both are the moment to ask again. */
+function waitOrWake(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer)
+      window.removeEventListener('online', done)
+      document.removeEventListener('visibilitychange', seen)
+      resolve()
+    }
+    const seen = () => {
+      if (document.visibilityState === 'visible') done()
+    }
+    const timer = setTimeout(done, ms)
+    window.addEventListener('online', done)
+    document.addEventListener('visibilitychange', seen)
+  })
+}
+
 type DocKind = 'invoice' | 'quote'
-const memoryKey = (kind: string, token: string) => `wnt-card-return:${kind}:${token}`
-const openedKey = (kind: string, token: string) => `wnt-card-opened:${kind}:${token}`
+// Lower case: Stripe sends the customer back to the link in lower case (the
+// session route), so a link typed in capitals must find the same notes.
+const memoryKey = (kind: string, token: string) => `wnt-card-return:${kind}:${token.toLowerCase()}`
+const openedKey = (kind: string, token: string) => `wnt-card-opened:${kind}:${token.toLowerCase()}`
 
 /** A checkout session id kept under `key`, or '' (also when storage is off). */
 function kept(store: 'localStorage' | 'sessionStorage', key: string): string {
@@ -257,8 +337,9 @@ export function useCheckoutReturn(opts: {
 
       async function ask(): Promise<SessionStateAnswer> {
         try {
-          const res = await fetch(
+          const res = await fetchWithLimit(
             `/api/pay/session-state?cs=${encodeURIComponent(cs)}&token=${encodeURIComponent(token)}&kind=${kind}`,
+            ASK_LIMIT_MS,
           )
           const body: unknown = await res.json().catch(() => null)
           return { ok: res.ok, status: res.status, body }
@@ -288,12 +369,13 @@ export function useCheckoutReturn(opts: {
         if (mine.cancelled) return
         take(next)
         await safeReload()
-        // Could not ask: try again a few times before leaving it there. Someone
-        // who backed out without paying would otherwise read "please do not pay
-        // again" until they thought to reload the page. The words on screen stay
-        // as they are meanwhile, and change only when there is an answer.
-        for (let again = 0; next.state === 'unconfirmed' && again < ASK_AGAIN_TIMES; again++) {
-          await new Promise((resolve) => setTimeout(resolve, ASK_AGAIN_MS))
+        // Could not ask: keep trying before leaving it there. Someone who backed
+        // out without paying would otherwise read "please do not pay again",
+        // with no pay button, until they thought to reload the page. The words
+        // on screen stay as they are meanwhile, and change only when there is
+        // an answer.
+        for (let again = 0; next.state === 'unconfirmed' && again < ASK_AGAIN_WAITS_MS.length; again++) {
+          await waitOrWake(ASK_AGAIN_WAITS_MS[again])
           if (mine.cancelled) return
           const later = stateFromAnswer(await ask())
           if (mine.cancelled) return
@@ -303,8 +385,18 @@ export function useCheckoutReturn(opts: {
           await safeReload()
         }
         if (mine.cancelled) return
-        // No money moved: the document on screen is already right.
-        if (next.state === 'idle' || next.state === 'none') return
+        if (next.state === 'idle' || next.state === 'none') {
+          // No money moved on this checkout, and the document on screen is
+          // already right. But if this browser still has a note about a
+          // DIFFERENT checkout of this document (paid in another tab and not
+          // yet seen on the job, or opened in this tab and not heard about),
+          // that one decides what the page may offer. Each answer drops its
+          // own note (take), so this comes to an end.
+          const waiting = remembered(kind, token)
+          const other = [waiting, opened(kind, token)].find((id) => id && id !== cs)
+          if (other) reconcile(other, other === waiting)
+          return
+        }
         // The ledger write (ours or the webhook's) is async relative to the
         // redirect; re-read a few times so the figures on screen catch up.
         let tries = 0

@@ -1,6 +1,6 @@
 import type Stripe from 'stripe'
 import { after } from 'next/server'
-import { alertIfOdd, alertNotRecorded } from '@/lib/card-guard'
+import { alertIfOdd, alertNotRecorded, alertTakenBack, cardDocOf, expireOtherCheckouts } from '@/lib/card-guard'
 import {
   bookFeeWhenReady,
   cardPaymentsMode,
@@ -88,10 +88,20 @@ export async function POST(request: Request) {
     // from here and only from here: this route is the one only Stripe can
     // reach, so nobody else can make it send email.
     if (result.retry) after(() => alertNotRecorded(session, result.error))
+    // Refunded or disputed in Stripe, so never written. That is the end of
+    // it when the payment is on the job already. When it is not, the owner is
+    // told (lib/card-guard): nothing else ever would.
+    if (result.takenBack) after(() => alertTakenBack(session))
     // 500 makes Stripe retry (for days, with backoff) rather than dropping
     // a real payment on the floor — e.g. until the service-role key exists.
     return Response.json({ error: result.error }, { status: result.retry ? 500 : 200 })
   }
+  // Paid and on the job: any other checkout still open for the same document
+  // is for a bill that is settled now. Closed here as well as when a checkout
+  // opens, for the one that was opened while this payment was being made (two
+  // people holding the same link).
+  const doc = cardDocOf(session.metadata)
+  if (doc) after(() => expireOtherCheckouts(stripe, session.id, doc))
   // Recorded. If it landed somewhere that needs the owner's eye (the invoice
   // was already paid, or voided, or its job is deleted), he gets an email.
   // Looked at on every delivery, not only the first write: the customer's

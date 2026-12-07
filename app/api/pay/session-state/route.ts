@@ -1,6 +1,7 @@
 import { after } from 'next/server'
 import { bookFeeWhenReady, externalRefOf, recordCheckoutSession, stripeClient } from '@/lib/payments-server'
 import { tipFromMetadata } from '@/lib/card-tip'
+import { cardDocOf, expireOtherCheckouts } from '@/lib/card-guard'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -40,7 +41,9 @@ export async function GET(request: Request) {
 
   let session
   try {
-    session = await stripe.checkout.sessions.retrieve(cs)
+    // With a time limit: the SDK's own is 80 seconds a try, longer than this
+    // request may run, and the page would rather hear "could not check".
+    session = await stripe.checkout.sessions.retrieve(cs, {}, { timeout: 8000, maxNetworkRetries: 1 })
   } catch (e) {
     // Only Stripe's own "no such checkout" is an answer. Anything else (Stripe
     // slow or down, a refused key) is this server failing to ASK, and the page
@@ -71,6 +74,12 @@ export async function GET(request: Request) {
     // this public route cannot be made to queue work over and over.
     if (result.ok && !result.duplicate && !result.feeKnown) {
       after(() => bookFeeWhenReady(stripe, session))
+    }
+    // Likewise only on the first record: the bill is settled, so any other
+    // checkout still open for this document is closed (as the webhook does).
+    if (result.ok && !result.duplicate) {
+      const doc = cardDocOf(session.metadata)
+      if (doc) after(() => expireOtherCheckouts(stripe, session.id, doc))
     }
   }
 

@@ -2,7 +2,7 @@ import type Stripe from 'stripe'
 import { tipFromMetadata } from './card-tip'
 import { formatCents } from './money'
 import { ownerEmailChannel, sendOwnerEmail } from './owner-alert'
-import { externalRefOf, serviceClient } from './payments-server'
+import { externalRefOf, paymentInLedger, serviceClient } from './payments-server'
 
 /**
  * The guards around a card payment that are not the payment itself. Server
@@ -12,7 +12,8 @@ import { externalRefOf, serviceClient } from './payments-server'
  *   - jobBlocksPayment: a checkout is not opened for a document whose job
  *     should not take money;
  *   - expireOtherCheckouts: opening a checkout closes the earlier ones for the
- *     same document, so a customer cannot pay the same bill on two of them;
+ *     same document, and so does recording a payment on one, so a customer
+ *     cannot pay the same bill on two of them;
  *   - the owner's emails: a payment Stripe took that could not be written to
  *     the job, and a payment that was written but landed somewhere odd.
  *
@@ -154,6 +155,35 @@ export async function alertNotRecorded(session: Stripe.Checkout.Session, reason:
       'Stripe sends its report again for about three days, and the app tries again each time. You get this email each time a try fails.',
       '',
       'What to do: open the job and look for the payment. If it is there, a later try worked and nothing more is needed. If it is still missing tomorrow, it will not fix itself. Get the cause fixed before entering the payment by hand: a hand entry and a late retry together would post it twice.',
+    ].join('\n'),
+  )
+}
+
+/**
+ * Stripe shows the charge refunded or disputed, so the recorder would not
+ * write it (lib/payments-server). When the payment is already on the job that
+ * is the ordinary end of a refund and nothing is said. When it is NOT, money
+ * may have been kept that the job never showed: a payment that could not be
+ * written at first, then refunded in part or disputed before a later try. The
+ * recorder will never write it now, so the owner is told, once: Stripe gets a
+ * 200 for this report and does not send it again.
+ */
+export async function alertTakenBack(session: Stripe.Checkout.Session): Promise<boolean> {
+  const onJob = await paymentInLedger(externalRefOf(session))
+  if (onJob === true) return false
+  const paid = whatWasPaid(session)
+  return emailOwner(
+    `Card payment refunded or disputed before it was recorded: ${paid.short}`,
+    [
+      onJob === false
+        ? 'Stripe shows this card payment as refunded or disputed, in whole or in part, and the app had not written it to the job.'
+        : 'Stripe shows this card payment as refunded or disputed, in whole or in part, and the app could not check whether it is on the job.',
+      'The app does not write a payment once Stripe shows it taken back, so it will not appear by itself.',
+      '',
+      `Paid: ${paid.long}`,
+      `Stripe reference: ${externalRefOf(session)}`,
+      '',
+      'What to do: open the payment in Stripe and see what was kept. If any of it was kept and the job does not show it, add that amount to the job by hand as a card payment. If all of it went back, nothing more is needed.',
     ].join('\n'),
   )
 }

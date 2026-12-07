@@ -9,12 +9,16 @@ import { supabase } from '@/lib/supabase'
 import { depositForRule } from '@/lib/billing'
 import {
   CHECKOUT_NOT_OPENED,
+  OPEN_LIMIT_MS,
+  asSentence,
+  fetchWithLimit,
   leaveForCheckout,
   returnWords,
   useCheckoutReturn,
   usePageRestored,
 } from '@/lib/checkout-return'
 import { checkoutHeaders, useCardOffer } from '@/lib/card-offer'
+import { CARD_MIN_CENTS } from '@/lib/card-tip'
 import CardTestNote from '@/components/public/CardTestNote'
 import SharedPhotos from '@/components/public/SharedPhotos'
 import { PAPER, lineOf, marksOf, type ServiceLine } from '@/lib/service-line'
@@ -56,6 +60,10 @@ interface PublicQuote {
   after_hours?: boolean
 }
 
+/** A first read that fails is tried again by itself: how often, how far apart. */
+const READ_AGAIN_TIMES = 5
+const READ_AGAIN_MS = 3000
+
 /**
  * PUBLIC page — no login. The unguessable token in the URL is the only key,
  * and the backing RPC returns customer-safe fields only. This is what the
@@ -65,7 +73,11 @@ interface PublicQuote {
  */
 export default function PublicQuotePage({ params }: { params: Promise<{ token: string }> }) {
   const { token } = use(params)
-  const [quote, setQuote] = useState<PublicQuote | null | 'missing'>(null)
+  /** null = still reading; 'missing' = the database says there is no such
+   *  estimate; 'unreachable' = the read itself failed and nothing is on screen. */
+  const [quote, setQuote] = useState<PublicQuote | null | 'missing' | 'unreachable'>(null)
+  /** How many reads in a row have failed (see the retry below). */
+  const [failedReads, setFailedReads] = useState(0)
   const [responding, setResponding] = useState(false)
   const [signerName, setSignerName] = useState('')
   const [consented, setConsented] = useState(false)
@@ -87,14 +99,21 @@ export default function PublicQuotePage({ params }: { params: Promise<{ token: s
       () => {},
     )
     const { data, error } = await supabase.rpc('get_public_quote', { token })
-    if (error || !data) {
-      // No such estimate (the database said so): the link is not valid. A read
-      // that FAILED says nothing about the estimate, so one already on screen
-      // stays there (as on the invoice page).
-      setQuote((was) => (error && was && was !== 'missing' ? was : 'missing'))
+    if (data && !error) {
+      setQuote(data as PublicQuote)
+      setFailedReads(0)
       return
     }
-    setQuote(data as PublicQuote)
+    // No such estimate (the database said so): the link is not valid.
+    if (!error) {
+      setQuote('missing')
+      return
+    }
+    // A read that FAILED says nothing about the estimate. One already on
+    // screen stays there; with nothing on screen the page says it could not
+    // load, and tries again (as on the invoice page).
+    setQuote((was) => (was === null || was === 'unreachable' ? 'unreachable' : was))
+    setFailedReads((n) => n + 1)
   }, [token])
 
   useEffect(() => {
@@ -104,9 +123,19 @@ export default function PublicQuotePage({ params }: { params: Promise<{ token: s
     load()
   }, [load])
 
+  // Could not load and nothing to show: read again by itself a few times.
+  useEffect(() => {
+    if (quote !== 'unreachable' || failedReads > READ_AGAIN_TIMES) return
+    const timer = setTimeout(() => void load(), READ_AGAIN_MS)
+    return () => clearTimeout(timer)
+  }, [quote, failedReads, load])
+
   // Back from Stripe: confirm with Stripe directly, then let the figures
   // catch up. Never show "Pay deposit" again over money that already moved.
   const checkoutReturn = useCheckoutReturn({ token, kind: 'quote', flag: 'deposit', reload: load })
+  // 'recorded' (instant-card success) included — anything but idle/none means
+  // the deposit is moving or has moved; keep the pay button suppressed.
+  const depositInFlight = checkoutReturn !== 'idle' && checkoutReturn !== 'none'
   // Swiped back from Stripe's page: the button is live again.
   usePageRestored(() => setPaying(false))
 
@@ -115,7 +144,7 @@ export default function PublicQuotePage({ params }: { params: Promise<{ token: s
     setPayError(null)
     let refusal = CHECKOUT_NOT_OPENED
     try {
-      const res = await fetch('/api/pay/session', {
+      const res = await fetchWithLimit('/api/pay/session', OPEN_LIMIT_MS, {
         method: 'POST',
         headers: await checkoutHeaders(cardOffer),
         body: JSON.stringify({ quoteToken: token }),
@@ -128,19 +157,21 @@ export default function PublicQuotePage({ params }: { params: Promise<{ token: s
         return
       }
       // The server's own reason, when it gave one.
-      if (typeof body?.error === 'string' && body.error) refusal = body.error
+      if (typeof body?.error === 'string' && body.error) refusal = asSentence(body.error)
       // Refused because the estimate is no longer what this page shows (the
-      // deposit was covered meanwhile): read it again.
-      if (res.status === 409) void load()
+      // deposit was covered meanwhile: 409; the estimate is gone: 404): read
+      // it again.
+      if (res.status === 409 || res.status === 404) void load()
     } catch {
-      // No answer at all (no signal, a dropped connection). The browser's own
-      // words for that ("Failed to fetch") are not for a customer.
+      // No answer at all (no signal, a dropped connection, or no answer in
+      // time). The browser's own words for that ("Failed to fetch") are not
+      // for a customer.
     }
     setPayError(refusal)
     setPaying(false)
   }
 
-  const loaded = quote && quote !== 'missing' ? quote : null
+  const loaded = quote && quote !== 'missing' && quote !== 'unreachable' ? quote : null
   /** The paper's own word — Estimate (car) or Quote (aircraft) — everywhere
    *  on this page, from the tab title to the approval banner. */
   const paper = PAPER[lineOf(loaded)]
@@ -152,10 +183,21 @@ export default function PublicQuotePage({ params }: { params: Promise<{ token: s
   if (quote === null) {
     return <div className="p-8 text-center" style={{ color: 'var(--text3)' }}>Loading…</div>
   }
-  if (quote === 'missing') {
+  if (quote === 'missing' || quote === 'unreachable') {
     return (
       <div className="p-8 text-center" style={{ color: 'var(--text2)' }}>
-        This link isn&apos;t valid anymore. Please contact the shop.
+        {/* Back from Stripe's page with nothing to show under it: what became
+            of the deposit is still said, and said first. */}
+        {depositInFlight && (
+          <p className="mb-4 font-semibold" role="status">
+            {returnWords(checkoutReturn, 'deposit', paper.quoteLower)}
+          </p>
+        )}
+        {quote === 'missing'
+          ? "This link isn't valid anymore. Please contact the shop."
+          : failedReads > READ_AGAIN_TIMES
+            ? 'We could not load this page. Please check your connection, then reload it.'
+            : 'We could not load this page just now. Trying again…'}
       </div>
     )
   }
@@ -189,9 +231,10 @@ export default function PublicQuotePage({ params }: { params: Promise<{ token: s
       }) ?? 0)
     : (quote.deposit_cents ?? 0)
   const depositOutstanding = quote.status === 'approved' ? quote.deposit_outstanding_cents : 0
-  // 'recorded' (instant-card success) included — anything but idle/none means
-  // the deposit is moving or has moved; keep the pay button suppressed.
-  const depositInFlight = checkoutReturn !== 'idle' && checkoutReturn !== 'none'
+  /** Whether the deposit still owed can be taken by card here: cards are on,
+   *  the shop has finished setting the estimate up, and what is owed is not
+   *  under the smallest charge a card takes. */
+  const depositByCard = cardEnabled && quote.deposit_payable && depositOutstanding >= CARD_MIN_CENTS
 
   const doc: DocData = {
     docType: 'Quote',
@@ -233,6 +276,10 @@ export default function PublicQuotePage({ params }: { params: Promise<{ token: s
         : ''
     if (!confirm(`${verb} this ${paper.quoteLower}${detail}?${deposit}`)) return
     setResponding(true)
+    // What the customer reads if the answer does not go through. It starts as
+    // the words for no answer at all (no signal, a dropped connection): the
+    // browser's own ("Failed to fetch") are not for a customer.
+    let problem: string | null = 'Your answer could not be sent. Please check your connection and try again.'
     // Through the server, so the IP and browser are observed rather than
     // self-reported by the page making the claim.
     try {
@@ -248,15 +295,30 @@ export default function PublicQuotePage({ params }: { params: Promise<{ token: s
           declinedIds: response === 'approved' ? declinedIds : [],
         }),
       })
-      const body = await res.json()
-      // Already answered or expired. The route says "estimate"; this page
-      // says its own word.
-      if (res.status === 409) throw new Error(`This ${paper.quoteLower} is no longer open.`)
-      if (!res.ok) throw new Error(body.error || 'Something went wrong')
-      await load()
-    } catch (e) {
-      setRespondError(e instanceof Error ? e.message : 'Please contact the shop directly.')
+      // An answer that is not JSON (a server fault page) is a failure too, in
+      // plain words rather than a parser's.
+      const body = await res.json().catch(() => null)
+      if (res.ok) {
+        problem = null
+        await load()
+      } else if (res.status === 409) {
+        // Already answered or expired. The route says "estimate"; this page
+        // says its own word. Read it again: when the first answer did go
+        // through and only its reply was lost, the page then shows it as
+        // approved (with its deposit) instead of an approve form that can
+        // only refuse.
+        problem = `This ${paper.quoteLower} is no longer open.`
+        await load()
+      } else {
+        problem =
+          typeof body?.error === 'string' && body.error
+            ? asSentence(body.error)
+            : 'Something went wrong. Please try again, or contact the shop.'
+      }
+    } catch {
+      // No answer at all: the words above.
     }
+    setRespondError(problem)
     setResponding(false)
   }
 
@@ -417,10 +479,10 @@ export default function PublicQuotePage({ params }: { params: Promise<{ token: s
                     style={{ borderColor: 'var(--border)', color: 'var(--text2)' }}
                   >
                     <b style={{ color: 'var(--text-heading)' }}>No charge was made.</b>
-                    {cardEnabled && quote.deposit_payable && " You can pay the deposit whenever you're ready."}
+                    {depositByCard && " You can pay the deposit whenever you're ready."}
                   </p>
                 )}
-                {cardEnabled && quote.deposit_payable ? (
+                {depositByCard ? (
                   <>
                     {cardOffer === 'test' && <CardTestNote paper="estimate" />}
                     <button className="btn btn-primary w-full" disabled={paying} onClick={payDeposit}>
@@ -436,7 +498,7 @@ export default function PublicQuotePage({ params }: { params: Promise<{ token: s
                   </p>
                 )}
                 {payError && <p className="text-sm" style={{ color: 'var(--red)' }}>{payError}</p>}
-                {cardEnabled && quote.deposit_payable && (
+                {depositByCard && (
                   <p className="text-xs" style={{ color: 'var(--text3)' }}>
                     Secure checkout by Stripe. Card details never touch this site.
                   </p>

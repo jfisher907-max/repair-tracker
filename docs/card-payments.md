@@ -48,9 +48,19 @@ None:
 | Balance | Read | the fee Stripe took (the charge's balance transaction) |
 
 This list was proven on a restricted test key on 2026-12-04: checkout, payment,
-tip and fee all recorded. A key missing either of the last two still takes
-payments; the fee is then silently not booked. Stripe shows a live secret key
-once.
+tip and fee all recorded. A key missing one of the last three still takes
+payments, and what is lost shows in the server log as a `[card]` line on every
+payment:
+
+- Without **Balance**: no fee is booked ("Stripe refused the look at the fee").
+  The app then looks at the charge alone, so the refund check below still
+  works.
+- Without **Charges** or **PaymentIntents**: the charge cannot be looked at at
+  all ("could not look at the charge"). No fee is booked, and the app cannot
+  tell that a charge was refunded, so that protection is off for new payments.
+
+The first live payment showing its fee on the job proves all four rows are
+right. Stripe shows a live secret key once.
 
 The key and the webhook destination (step 3) must come from the **same Stripe
 account**, and when testing from the same sandbox. A key from one and a signing
@@ -216,8 +226,8 @@ rule — *Parts*, *50%*, or a custom dollar amount — and it rides along:
 ## When something goes wrong (`lib/card-guard.ts`)
 
 The owner is emailed, through the same Resend setup as the request alerts
-(`RESEND_API_KEY`, `OWNER_NOTIFY_EMAIL`), in two cases. Both emails come from
-the webhook only, the one route nobody but Stripe can reach.
+(`RESEND_API_KEY`, `OWNER_NOTIFY_EMAIL`), in three cases. All three emails come
+from the webhook only, the one route nobody but Stripe can reach.
 
 - **"Card payment NOT recorded"**: Stripe took the money and the write to the
   job was refused (the database was down, the invoice no longer exists). Stripe
@@ -229,13 +239,23 @@ the webhook only, the one route nobody but Stripe can reach.
   somewhere odd: the invoice is now paid over its total (the email gives the
   figure), the invoice had been voided, the job is deleted, or a deposit was
   already covered. Nothing is changed or refunded automatically.
+- **"Card payment refunded or disputed before it was recorded"**: Stripe shows
+  the charge refunded or disputed, in whole or in part, and the payment is not
+  on the job. The app never writes such a charge (below), so if part of it was
+  kept, it has to be entered by hand. This only happens when a payment could
+  not be written at first and was refunded or disputed before a later try. An
+  ordinary refund, with the payment on the job, sends nothing.
 
-Two things keep a customer from paying the same bill twice:
+Three things keep a customer from paying the same bill twice:
 
 - Opening a checkout closes every earlier open checkout for the same invoice
   or estimate. A checkout otherwise stays payable for 60 to 90 minutes, which
   is how a customer who backed out to change the tip, or two people holding
   the same link, could pay twice.
+- Recording a payment closes them too. That covers the checkout a second
+  person opened while the first was typing in their card: opening it could not
+  close the first (already paid), so the first payment closes it when it lands
+  on the job.
 - If Stripe says a payment went through and the page has not seen it recorded,
   the browser remembers that checkout and asks about it again on the next
   visit. A reload re-checks (and tries the write again) and does not draw the
@@ -244,13 +264,34 @@ Two things keep a customer from paying the same bill twice:
 
 When the return page cannot ask Stripe what became of a checkout (Stripe slow
 or down, this server failing), `/api/pay/session-state` answers 502, never
-"no such checkout". The page says it could not check and asks the customer not
-to pay again, asks three more times by itself (three seconds apart), and
-remembers the checkout for the next visit. Only Stripe's own "no such
-checkout" is read as "nothing moved". A re-read of the invoice or estimate
-that fails (a phone with no signal, just back from Stripe's page) leaves the
-document on screen; only the database saying there is no such document shows
-"this link isn't valid".
+"no such checkout". The page says it could not check, asks the customer not to
+pay again, and tells someone who did not pay that nothing was charged. It
+keeps asking by itself for about eleven minutes (quickly at first, then once a
+minute), asks at once when the phone gets its signal back or the customer
+returns to the tab, and remembers the checkout for the next visit. Only this
+site's own "no such checkout" (404) or "not a checkout id" (400) is read as
+"nothing moved". Any other answer that is not a yes is read as "could not
+check": a fault, no answer in time, or a refusal from in front of the site (a
+rate limit, a "checking your browser" page).
+
+A read of the invoice or estimate that fails (a phone with no signal, just
+back from Stripe's page) never shows "this link isn't valid"; only the
+database saying there is no such document does. A document already on screen
+stays there. With nothing on screen yet, the page says it could not load,
+tries again five times by itself, and still says above that what became of the
+payment.
+
+The page's own requests have time limits: 25 seconds to open a checkout, 20 to
+ask about one. The server's calls to Stripe have shorter ones (ten seconds
+twice to open a checkout), so a stalled Stripe reads as "could not be opened,
+try again in a minute" and never as a button stuck on "Opening secure
+checkout…".
+
+A payment that was made hours ago, is not on the job, and whose charge Stripe
+cannot show at that moment is not written until Stripe can show it: that is
+exactly the payment the owner may have refunded and taken off the job, and the
+customer's old return link can ask for it at any time. A payment just made is
+written as before, whether or not Stripe can show the charge yet.
 
 A customer who changes the tip and then changes it back inside the same half
 hour sends a request identical to their first one, and Stripe answers an
@@ -259,7 +300,8 @@ made, although opening the second one closed it. So `/api/pay/session` looks
 an answer from Stripe's memory up as it stands now. Still open: it is handed
 back (the repeat tap). Closed: a new checkout is opened. Already paid: no
 second checkout, the customer is sent to the return page for the one they
-paid, which records it.
+paid, which records it. When Stripe cannot be asked at that moment, the
+remembered checkout is handed back as it is, which is right for a repeat tap.
 
 A report to the webhook whose signature does not check is refused with a 400
 and a `[card] webhook signature check failed` line in the server log. With the

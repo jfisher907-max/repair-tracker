@@ -19,20 +19,37 @@ import { getAccessToken, hasStoredSession } from './supabase'
  */
 export type CardOffer = 'off' | 'live' | 'test'
 
+/** A failed read of whether cards are on is tried again: how often, how far apart. */
+const STATUS_AGAIN_TIMES = 3
+const STATUS_AGAIN_MS = 2000
+
 export function useCardOffer(): CardOffer {
   const [offer, setOffer] = useState<CardOffer>('off')
   useEffect(() => {
     let gone = false
-    fetch('/api/pay/status')
-      .then((r) => r.json())
-      .then((b) => {
-        if (gone) return
-        if (b.enabled) setOffer('live')
-        else if (b.ownerTest && hasStoredSession()) setOffer('test')
-      })
-      .catch(() => {})
+    let timer: ReturnType<typeof setTimeout> | undefined
+    // One read that fails (a blip as the page opens on a phone) used to leave
+    // the page with no pay button for the whole visit and nothing to say why.
+    // It is read again a couple of times before that is taken as the answer.
+    const read = (triesLeft: number) => {
+      fetch('/api/pay/status')
+        .then((r) => {
+          if (!r.ok) throw new Error('no answer')
+          return r.json()
+        })
+        .then((b) => {
+          if (gone) return
+          if (b.enabled) setOffer('live')
+          else if (b.ownerTest && hasStoredSession()) setOffer('test')
+        })
+        .catch(() => {
+          if (!gone && triesLeft > 0) timer = setTimeout(() => read(triesLeft - 1), STATUS_AGAIN_MS)
+        })
+    }
+    read(STATUS_AGAIN_TIMES)
     return () => {
       gone = true
+      clearTimeout(timer)
     }
   }, [])
   return offer

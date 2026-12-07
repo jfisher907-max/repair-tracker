@@ -12,11 +12,13 @@ import {
   stripeClient,
 } from '@/lib/payments-server'
 import { expireOtherCheckouts, jobBlocksPayment, type CardDoc } from '@/lib/card-guard'
-import { TIP_LINE_DESCRIPTION, TIP_LINE_NAME, TIP_METADATA_KEY, parseTipCents } from '@/lib/card-tip'
+import { CARD_MIN_CENTS, TIP_LINE_DESCRIPTION, TIP_LINE_NAME, TIP_METADATA_KEY, parseTipCents } from '@/lib/card-tip'
 import { PAPER, lineOf } from '@/lib/service-line'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
+/** Room for the two tries at opening a checkout, as the other card routes have. */
+export const maxDuration = 30
 
 const SUPABASE_URL =
   process.env.NEXT_PUBLIC_SUPABASE_URL ?? 'https://kccmalbgfekapedgvhar.supabase.co'
@@ -25,8 +27,8 @@ const SUPABASE_ANON =
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
-/** Stripe's floor for a card charge. */
-const MIN_CHARGE = 50
+/** Stripe's floor for a card charge (the pages hide the button under it too). */
+const MIN_CHARGE = CARD_MIN_CENTS
 
 /** The bucket quantum for expires_at (see below). 1800s is Stripe's floor for
  *  how far out a session may expire; the actual session lifetime lands at
@@ -37,6 +39,15 @@ const SESSION_TTL_SECONDS = 30 * 60
 /** How many closed checkouts in a row are followed before a key of its own is
  *  taken (see the reopen loop). Each round is two calls to Stripe. */
 const MAX_REOPENS = 4
+
+/**
+ * Time limits on this route's calls to Stripe. The SDK's own is 80 seconds a
+ * try, and a customer looking at "Opening secure checkout…" has gone long
+ * before that. Ten seconds twice for opening, five twice for a look-up; the
+ * page gives up at 25 (lib/checkout-return) and says to try again.
+ */
+const OPEN_CALL = { timeout: 10000, maxNetworkRetries: 1 } as const
+const LOOK_UP = { timeout: 5000, maxNetworkRetries: 1 } as const
 
 /**
  * Whether Stripe answered from its memory of an earlier, identical request
@@ -298,7 +309,7 @@ export async function POST(request: Request) {
         success_url: successUrl,
         cancel_url: cancelUrl,
       },
-      { idempotencyKey: key },
+      { idempotencyKey: key, ...OPEN_CALL },
     )
 
     // A key Stripe has seen before gets back the answer it gave the FIRST time,
@@ -312,7 +323,16 @@ export async function POST(request: Request) {
     let session = await open(idempotencyKey)
     let paidAlready: string | null = null
     for (let hop = 0; wasReplayed(session, askedAt); hop++) {
-      const now = await stripe.checkout.sessions.retrieve(session.id)
+      let now: Stripe.Checkout.Session
+      try {
+        now = await stripe.checkout.sessions.retrieve(session.id, {}, LOOK_UP)
+      } catch (e) {
+        // Could not look. Hand back what Stripe remembered, as this route did
+        // before the look existed: for a repeat tap, by far the usual reason
+        // for a remembered answer, that is the open checkout and it is right.
+        console.error(`[card] could not look up a remembered checkout: ${e instanceof Error ? e.message : String(e)}`)
+        break
+      }
       // Still open: the repeat tap. Hand the same one back.
       if (now.status === 'open') break
       if (now.status === 'complete') {

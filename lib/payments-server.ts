@@ -166,6 +166,28 @@ export type RecordResult =
  * written at all. The fee has its later looks (bookFeeWhenReady) either way.
  */
 const CHARGE_LOOK = { timeout: 5000, maxNetworkRetries: 1 } as const
+/** The second, narrower look (the charge without its fee): one short try. */
+const CHARGE_LOOK_AGAIN = { timeout: 4000, maxNetworkRetries: 0 } as const
+
+/**
+ * A checkout older than this is not a payment just made. Stripe closes a
+ * checkout within 90 minutes of opening it, so a paid one this old was paid
+ * hours ago, and there has been time for a refund since.
+ */
+const NOT_NEW_SECONDS = 3 * 60 * 60
+
+const said = (e: unknown) => (e instanceof Error ? e.message : String(e))
+
+/**
+ * Stripe ANSWERED the look and said this key may not make it (as opposed to
+ * not answering, being busy, or having no such payment). The case that
+ * matters: a restricted key made without the Balance row may not open the fee
+ * behind a charge, and Stripe then refuses the whole look, the charge with it.
+ */
+function stripeRefused(e: unknown): boolean {
+  const status = (e as { statusCode?: unknown } | null)?.statusCode
+  return status === 403 || status === 401
+}
 
 function paymentIntentIdOf(session: Stripe.Checkout.Session): string | undefined {
   return typeof session.payment_intent === 'string'
@@ -179,6 +201,26 @@ function paymentIntentIdOf(session: Stripe.Checkout.Session): string | undefined
  */
 export function externalRefOf(session: Stripe.Checkout.Session): string {
   return paymentIntentIdOf(session) ?? `cs_${session.id}`
+}
+
+function notNew(session: Stripe.Checkout.Session): boolean {
+  return typeof session.created === 'number' && Date.now() / 1000 - session.created > NOT_NEW_SECONDS
+}
+
+/**
+ * Whether the ledger already holds a payment with this Stripe reference.
+ * null = could not look (no service key, or the read failed).
+ */
+export async function paymentInLedger(externalRef: string): Promise<boolean | null> {
+  const supabase = serviceClient()
+  if (!supabase) return null
+  try {
+    const { data, error } = await supabase.from('payments').select('id').eq('external_ref', externalRef).limit(1)
+    if (error) return null
+    return (data ?? []).length > 0
+  } catch {
+    return null
+  }
 }
 
 /**
@@ -217,13 +259,25 @@ export async function recordCheckoutSession(
   let feeCents: number | null = null
   let settledUsd: number | null = null
   let takenBack = false
+  let lookFailed = false
   try {
     if (paymentIntentId) {
-      const intent = await stripe.paymentIntents.retrieve(
-        paymentIntentId,
-        { expand: ['latest_charge.balance_transaction'] },
-        CHARGE_LOOK,
-      )
+      let intent: Stripe.PaymentIntent
+      try {
+        intent = await stripe.paymentIntents.retrieve(
+          paymentIntentId,
+          { expand: ['latest_charge.balance_transaction'] },
+          CHARGE_LOOK,
+        )
+      } catch (e) {
+        if (!stripeRefused(e)) throw e
+        // Refused with the fee attached: look at the charge alone. The refund
+        // check below needs only the charge, and must not go blind because
+        // the key cannot read fees. Said in the log, because the fee is then
+        // never booked and nothing else would say why.
+        console.error(`[card] Stripe refused the look at the fee behind ${externalRef}, so no fee is booked for it: ${said(e)}`)
+        intent = await stripe.paymentIntents.retrieve(paymentIntentId, { expand: ['latest_charge'] }, CHARGE_LOOK_AGAIN)
+      }
       const charge = intent.latest_charge
       if (charge && typeof charge === 'object') {
         takenBack = charge.refunded === true || (charge.amount_refunded ?? 0) > 0 || charge.disputed === true
@@ -236,8 +290,12 @@ export async function recordCheckoutSession(
         }
       }
     }
-  } catch {
-    // The look is optional; the payment itself still gets recorded.
+  } catch (e) {
+    // The look is best effort: a payment just made is still recorded (below).
+    // It is said in the log, because without the look there is no fee and no
+    // refund check, and until now nothing said so.
+    lookFailed = true
+    console.error(`[card] could not look at the charge behind ${externalRef}: ${said(e)}`)
   }
 
   // A checkout stays "paid" in Stripe for ever, also after its charge has been
@@ -249,6 +307,21 @@ export async function recordCheckoutSession(
   // Not a retry: asking again gets the same answer.
   if (takenBack) {
     return { ok: false, error: 'refunded or disputed in Stripe, so not written', retry: false, takenBack: true }
+  }
+
+  // The look failed, so whether this charge has since been refunded is not
+  // known. For a payment just made that cannot matter, and it is written as
+  // before. For an old checkout it can: this is exactly the payment the owner
+  // may have refunded and taken off the job, and anyone holding the return
+  // link can ask for it to be recorded at a moment Stripe is slow. So an old
+  // payment that is not in the ledger waits until Stripe can be asked. Stripe
+  // sends its report again, and a later visit asks again.
+  if (lookFailed && paymentIntentId && notNew(session) && (await paymentInLedger(externalRef)) !== true) {
+    return {
+      ok: false,
+      error: 'could not look at the charge in Stripe, and this is not a new checkout, so it waits until the look works',
+      retry: true,
+    }
   }
 
   let amount: number | null = null

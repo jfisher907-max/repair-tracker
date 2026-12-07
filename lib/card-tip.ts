@@ -20,6 +20,13 @@ import { parseMoney } from './money'
  * route and the recorder all read the same file.
  */
 
+/**
+ * Stripe's floor for a card charge. Not a tip rule, but it lives here because
+ * this is the file the customer's pages and the session route both read: a
+ * balance under it gets no card button, and the server refuses one.
+ */
+export const CARD_MIN_CENTS = 50
+
 /** The most a tip may be. Past this, cash or a second visit. */
 export const TIP_MAX_CENTS = 50_000
 

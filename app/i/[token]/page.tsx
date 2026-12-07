@@ -8,13 +8,16 @@ import { useDocumentTitle } from '@/lib/title'
 import { supabase } from '@/lib/supabase'
 import {
   CHECKOUT_NOT_OPENED,
+  OPEN_LIMIT_MS,
+  asSentence,
+  fetchWithLimit,
   leaveForCheckout,
   returnWords,
   useCheckoutReturn,
   usePageRestored,
 } from '@/lib/checkout-return'
 import { checkoutHeaders, useCardOffer } from '@/lib/card-offer'
-import { tipOfPick, type TipPick } from '@/lib/card-tip'
+import { CARD_MIN_CENTS, tipOfPick, type TipPick } from '@/lib/card-tip'
 import CardTestNote from '@/components/public/CardTestNote'
 import SharedPhotos from '@/components/public/SharedPhotos'
 import TipPicker from '@/components/public/TipPicker'
@@ -61,10 +64,18 @@ interface PublicInvoice {
   }
 }
 
+/** A first read that fails is tried again by itself: how often, how far apart. */
+const READ_AGAIN_TIMES = 5
+const READ_AGAIN_MS = 3000
+
 /** PUBLIC invoice page — token-keyed, customer-safe fields only (see get_public_invoice). */
 export default function PublicInvoicePage({ params }: { params: Promise<{ token: string }> }) {
   const { token } = use(params)
-  const [invoice, setInvoice] = useState<PublicInvoice | null | 'missing'>(null)
+  /** null = still reading; 'missing' = the database says there is no such
+   *  invoice; 'unreachable' = the read itself failed and nothing is on screen. */
+  const [invoice, setInvoice] = useState<PublicInvoice | null | 'missing' | 'unreachable'>(null)
+  /** How many reads in a row have failed with nothing on screen (see below). */
+  const [failedReads, setFailedReads] = useState(0)
 
   /** 'live' for every visitor on live keys; 'test' only in the owner's own
    *  signed-in browser while the site is on Stripe's test keys. */
@@ -80,20 +91,37 @@ export default function PublicInvoicePage({ params }: { params: Promise<{ token:
 
   const reload = useCallback(() => {
     supabase.rpc('get_public_invoice', { token }).then(({ data, error }) => {
-      if (data && !error) setInvoice(data as PublicInvoice)
+      if (data && !error) {
+        setInvoice(data as PublicInvoice)
+        setFailedReads(0)
+        return
+      }
       // The database answered and there is no such invoice (a bad link, or one
-      // voided since): say so. A read that FAILED says nothing about the
-      // invoice, so one already on screen stays there. The page reads again
-      // after a payment, often on a phone just back from Stripe's page, and a
-      // dropped connection then must not turn a paid invoice into "this link
-      // isn't valid".
-      else setInvoice((was) => (error && was && was !== 'missing' ? was : 'missing'))
+      // voided since): say so.
+      if (!error) {
+        setInvoice('missing')
+        return
+      }
+      // A read that FAILED says nothing about the invoice. One already on
+      // screen stays there; with nothing on screen the page says it could not
+      // load, and tries again (below). The page is read on a phone just back
+      // from Stripe's page as often as not, and a dropped connection then must
+      // not read as "this link isn't valid" to someone who has just paid.
+      setInvoice((was) => (was === null || was === 'unreachable' ? 'unreachable' : was))
+      setFailedReads((n) => n + 1)
     })
   }, [token])
 
   useEffect(() => {
     reload()
   }, [reload])
+
+  // Could not load and nothing to show: read again by itself a few times.
+  useEffect(() => {
+    if (invoice !== 'unreachable' || failedReads > READ_AGAIN_TIMES) return
+    const timer = setTimeout(reload, READ_AGAIN_MS)
+    return () => clearTimeout(timer)
+  }, [invoice, failedReads, reload])
 
   useEffect(() => {
     supabase.rpc('get_invoice_inspection_token', { token }).then(({ data, error }) => {
@@ -124,7 +152,7 @@ export default function PublicInvoicePage({ params }: { params: Promise<{ token:
     setPayError(null)
     let refusal = CHECKOUT_NOT_OPENED
     try {
-      const res = await fetch('/api/pay/session', {
+      const res = await fetchWithLimit('/api/pay/session', OPEN_LIMIT_MS, {
         method: 'POST',
         headers: await checkoutHeaders(cardOffer),
         // The bill's amount is never sent: the server reads it from the
@@ -139,21 +167,23 @@ export default function PublicInvoicePage({ params }: { params: Promise<{ token:
         return
       }
       // The server's own reason, when it gave one.
-      if (typeof body?.error === 'string' && body.error) refusal = body.error
-      // Refused because the invoice is no longer what this page shows (paid or
-      // voided meanwhile, or the balance moved): read it again, so the page
+      if (typeof body?.error === 'string' && body.error) refusal = asSentence(body.error)
+      // Refused because the invoice is no longer what this page shows (paid
+      // meanwhile, or the balance moved: 409; voided meanwhile, which the
+      // server reads as no such invoice: 404). Read it again, so the page
       // stops offering what the server will not do.
-      if (res.status === 409) reload()
+      if (res.status === 409 || res.status === 404) reload()
     } catch {
-      // No answer at all (no signal, a dropped connection). The browser's own
-      // words for that ("Failed to fetch") are not for a customer.
+      // No answer at all (no signal, a dropped connection, or no answer in
+      // time). The browser's own words for that ("Failed to fetch") are not
+      // for a customer.
     }
     setPayError(refusal)
     setPaying(false)
   }
 
 
-  const loaded = invoice && invoice !== 'missing' ? invoice : null
+  const loaded = invoice && invoice !== 'missing' && invoice !== 'unreachable' ? invoice : null
   useDocumentTitle(
     loaded ? `Invoice ${loaded.invoice_number} — ${loaded.business.name || BRAND_NAME}` : null,
   )
@@ -161,15 +191,28 @@ export default function PublicInvoicePage({ params }: { params: Promise<{ token:
   if (invoice === null) {
     return <div className="p-8 text-center" style={{ color: 'var(--text3)' }}>Loading invoice…</div>
   }
-  if (invoice === 'missing') {
+  if (invoice === 'missing' || invoice === 'unreachable') {
     return (
       <div className="p-8 text-center" style={{ color: 'var(--text2)' }}>
-        This invoice link isn&apos;t valid anymore. Please contact the shop.
+        {/* Back from Stripe's page with no invoice to show under it: what
+            became of the payment is still said, and said first. */}
+        {paymentInFlight && (
+          <p className="mb-4 font-semibold" role="status">
+            {returnWords(checkoutReturn, 'payment', 'invoice')}
+          </p>
+        )}
+        {invoice === 'missing'
+          ? "This invoice link isn't valid anymore. Please contact the shop."
+          : failedReads > READ_AGAIN_TIMES
+            ? 'We could not load this invoice. Please check your connection, then reload this page.'
+            : 'We could not load this invoice just now. Trying again…'}
       </div>
     )
   }
 
   const balanceCents = Math.max(0, invoice.total_cents - (invoice.amount_paid_cents ?? 0))
+  /** Whether a card button belongs on this invoice at all. */
+  const payable = invoice.status !== 'paid' && invoice.status !== 'void' && balanceCents >= CARD_MIN_CENTS
 
   const doc: DocData = {
     docType: 'Invoice',
@@ -231,11 +274,10 @@ export default function PublicInvoicePage({ params }: { params: Promise<{ token:
           style={{ background: 'rgba(92,168,222,0.14)', color: '#1f4f73' }}
         >
           <span className="font-semibold">No charge was made.</span>
-          {cardOffer !== 'off' && invoice.status !== 'void' && balanceCents > 0 &&
-            " You can pay below whenever you're ready."}
+          {cardOffer !== 'off' && payable && " You can pay below whenever you're ready."}
         </div>
       )}
-      {cardOffer !== 'off' && !paymentInFlight && invoice.status !== 'paid' && invoice.status !== 'void' && balanceCents > 0 && (
+      {cardOffer !== 'off' && !paymentInFlight && payable && (
         <div className="no-print flex flex-col items-center gap-3 px-4 py-4" style={{ background: '#0b0e13' }}>
           {cardOffer === 'test' && <CardTestNote paper="invoice" />}
           <TipPicker pick={tipPick} onPick={setTipPick} error={tip.ok ? null : tip.error} disabled={paying} />
