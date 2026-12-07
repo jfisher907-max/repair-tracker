@@ -29,6 +29,7 @@ import {
 import JobPhotos from '@/components/JobPhotos'
 import JobInspection, { StartInspection } from '@/components/JobInspection'
 import JobTimeCard from '@/components/JobTimeCard'
+import WorkPerformedCard, { type WorkSaved } from '@/components/WorkPerformedCard'
 import JobClockButton from '@/components/JobClockButton'
 import RecommendationList from '@/components/RecommendationList'
 import ReadingPrompt, { type ReadingSaved } from '@/components/ReadingPrompt'
@@ -497,6 +498,13 @@ export default function JobDetailPage({ params }: { params: Promise<{ id: string
   const quotedJob = linkedQuotes.some((q) => q.applied_at)
   /** A sent or paid invoice froze the customer's bill. */
   const lockedByInvoice = invoices.some((i) => i.status === 'sent' || i.status === 'paid')
+  /** The newest invoice that has gone out: it keeps the wording it was sent with. */
+  const issuedInvoice = [...invoices].reverse().find((i) => i.status === 'sent' || i.status === 'paid')
+  /** Work performed still reads exactly as the estimate described the job: the
+   *  plan, copied in when the job was made, with nothing written since. */
+  const workIsPlanWording =
+    !!job.work_performed?.trim() &&
+    linkedQuotes.some((q) => (q.description ?? '').trim() === job.work_performed!.trim())
   /** Approved parts still waiting for their cost, and what's charged on them —
    *  until they're costed the profit figure counts that charge as margin. */
   const awaitingLines = lines.filter((l) => l.awaiting_cost)
@@ -701,6 +709,48 @@ export default function JobDetailPage({ params }: { params: Promise<{ id: string
     }
     await load()
     return { ok: true }
+  }
+
+  /**
+   * Saves Work performed from its card on the job. Plain words on a failure,
+   * as saveReading: a refusal carries a database code, a dead connection does
+   * not, and an update that reaches no row is a failure too.
+   *
+   * A DRAFT invoice holds its own copy of this text, taken when it was made,
+   * so the draft is brought along: text only, the same column "Update from
+   * job" writes, and no figure on it moves. The filter is the whole guard: an
+   * invoice that has been sent or paid is never written here, even one sent
+   * since this page was read.
+   */
+  async function saveWorkPerformed(next: string | null): Promise<WorkSaved> {
+    const { data, error } = await supabase.from('jobs').update({ work_performed: next }).eq('id', id).select('id')
+    if (error) {
+      return {
+        ok: false,
+        message: error.code
+          ? 'The job would not take that, so nothing was saved. Try again.'
+          : 'It did not save. Check your connection and try again.',
+      }
+    }
+    if (!data || data.length === 0) {
+      return { ok: false, message: 'It did not save: this job could not be changed. Reload the page and try again.' }
+    }
+    let note: string | undefined
+    const draftInvoice = invoices.find((i) => i.status === 'draft')
+    if (draftInvoice) {
+      const { data: brought, error: draftErr } = await supabase
+        .from('invoices')
+        .update({ work_performed: next })
+        .eq('job_id', id)
+        .eq('status', 'draft')
+        .select('invoice_number')
+      note =
+        draftErr || !brought || brought.length === 0
+          ? `${draftInvoice.invoice_number} still has the old wording: open it and tap “Update from job”.`
+          : `${(brought as { invoice_number: string }[]).map((i) => i.invoice_number).join(', ')} (draft) shows it too.`
+    }
+    await load()
+    return { ok: true, note }
   }
 
   /** What the last ask does once it has its answer, with or without a reading. */
@@ -2029,13 +2079,15 @@ export default function JobDetailPage({ params }: { params: Promise<{ id: string
         onProceed={createInvoice}
       />
 
-      {/* Work performed */}
-      {job.work_performed && (
-        <div className="card">
-          <div className="label">Work performed</div>
-          <p className="whitespace-pre-wrap">{job.work_performed}</p>
-        </div>
-      )}
+      {/* Work performed — written here as the work is done, no trip through Edit job. */}
+      <WorkPerformedCard
+        text={job.work_performed}
+        notDone={notDone}
+        planWording={workIsPlanWording}
+        quoteLower={paper.quoteLower}
+        issuedInvoice={issuedInvoice?.invoice_number ?? null}
+        onSave={saveWorkPerformed}
+      />
 
       {/* Labor — adjusted right here, no trip through Edit job. */}
       <div id="sec-labor" data-sec className="card space-y-2">
