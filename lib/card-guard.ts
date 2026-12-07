@@ -24,8 +24,9 @@ import { externalRefOf, serviceClient } from './payments-server'
 export type CardDoc = { kind: 'invoice' | 'quote'; token: string }
 
 export function cardDocOf(metadata: Stripe.Metadata | null | undefined): CardDoc | null {
-  if (metadata?.quote_token) return { kind: 'quote', token: metadata.quote_token }
-  if (metadata?.invoice_token) return { kind: 'invoice', token: metadata.invoice_token }
+  // Lower case, as the session route writes it and as it asks for it.
+  if (metadata?.quote_token) return { kind: 'quote', token: metadata.quote_token.toLowerCase() }
+  if (metadata?.invoice_token) return { kind: 'invoice', token: metadata.invoice_token.toLowerCase() }
   return null
 }
 

@@ -52,6 +52,9 @@ export function stateFromAnswer(answer: SessionStateAnswer): {
   }
   // Not a checkout of this document (or cards are not set up): nothing moved.
   if (!answer.ok || !body.enabled) return { state: 'idle', remember: false, tipCents: 0 }
+  // Paid, then refunded or disputed in Stripe: nothing to thank anyone for and
+  // nothing to wait on. The document is shown as the shop's ledger has it.
+  if (body.payment_status === 'refunded') return { state: 'idle', remember: false, tipCents: 0 }
   if (body.payment_status === 'paid') {
     const tip = body.tip_cents
     const tipCents = typeof tip === 'number' && Number.isSafeInteger(tip) && tip > 0 ? tip : 0
@@ -91,6 +94,13 @@ export function returnWords(state: CheckoutReturnState, what: 'payment' | 'depos
 }
 
 const SESSION_ID = /^cs_(test|live)_[A-Za-z0-9]+$/
+/** When Stripe could not be asked what became of a checkout: how many more
+ *  times the page asks by itself, and how long it waits between them. */
+const ASK_AGAIN_TIMES = 3
+const ASK_AGAIN_MS = 3000
+/** What a customer reads when the checkout could not be opened and the server
+ *  gave no reason of its own (it did not answer at all, or not in words). */
+export const CHECKOUT_NOT_OPENED = 'The card checkout could not be opened. Please try again in a minute.'
 type DocKind = 'invoice' | 'quote'
 const memoryKey = (kind: string, token: string) => `wnt-card-return:${kind}:${token}`
 const openedKey = (kind: string, token: string) => `wnt-card-opened:${kind}:${token}`
@@ -245,19 +255,21 @@ export function useCheckoutReturn(opts: {
         await reloadRef.current()
       }
 
-      async function run() {
-        let answer: SessionStateAnswer = null
+      async function ask(): Promise<SessionStateAnswer> {
         try {
           const res = await fetch(
             `/api/pay/session-state?cs=${encodeURIComponent(cs)}&token=${encodeURIComponent(token)}&kind=${kind}`,
           )
           const body: unknown = await res.json().catch(() => null)
-          answer = { ok: res.ok, status: res.status, body }
+          return { ok: res.ok, status: res.status, body }
         } catch {
           // Could not reach the server: stateFromAnswer(null) says so.
+          return null
         }
-        if (mine.cancelled) return
-        const next = stateFromAnswer(answer)
+      }
+
+      /** Keep or drop this browser's notes, and show what the answer means. */
+      function take(next: ReturnType<typeof stateFromAnswer>) {
         // Each note is dropped only by an answer about the checkout it names:
         // an answer about some other session (a hand-made link) clears nothing.
         if (next.remember) setRemembered(kind, token, cs)
@@ -269,7 +281,27 @@ export function useCheckoutReturn(opts: {
         // Still not in the ledger on a later visit: no "will update in a moment"
         // a second time, straight to the words that say what is going on.
         setState(next.state === 'paid' && waitedBefore ? 'unposted' : next.state)
+      }
+
+      async function run() {
+        let next = stateFromAnswer(await ask())
+        if (mine.cancelled) return
+        take(next)
         await safeReload()
+        // Could not ask: try again a few times before leaving it there. Someone
+        // who backed out without paying would otherwise read "please do not pay
+        // again" until they thought to reload the page. The words on screen stay
+        // as they are meanwhile, and change only when there is an answer.
+        for (let again = 0; next.state === 'unconfirmed' && again < ASK_AGAIN_TIMES; again++) {
+          await new Promise((resolve) => setTimeout(resolve, ASK_AGAIN_MS))
+          if (mine.cancelled) return
+          const later = stateFromAnswer(await ask())
+          if (mine.cancelled) return
+          if (later.state === 'unconfirmed') continue
+          next = later
+          take(next)
+          await safeReload()
+        }
         if (mine.cancelled) return
         // No money moved: the document on screen is already right.
         if (next.state === 'idle' || next.state === 'none') return
@@ -311,8 +343,11 @@ export function useCheckoutReturn(opts: {
     const onShow = (e: PageTransitionEvent) => {
       if (!e.persisted) return
       void reloadRef.current()
-      const cs = opened(kind, token)
-      if (cs) reconcile(cs, false)
+      // The checkout this tab left for; else one this browser is still waiting
+      // to hear about (a page left on "could not check", then come back to).
+      const tab = opened(kind, token)
+      const cs = tab || remembered(kind, token)
+      if (cs) reconcile(cs, !tab)
     }
     window.addEventListener('pageshow', onShow)
 

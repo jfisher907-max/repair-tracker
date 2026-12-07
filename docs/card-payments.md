@@ -100,10 +100,31 @@ Then set `CARD_PAYMENTS_PAUSED` to `false` in `lib/payments-server.ts` and ship
 it. Settings → Card payments reads "Live" and every unpaid invoice link shows
 the button.
 
-The first real payment is the first time the live key and the live signing
-secret are used: Stripe does not allow a live test with a real card. Read the
-ledger after it. A payment, a fee, and (if one was added) a tip, written a
-second or two before the customer's page came back, means both are right.
+Stripe does not allow a live test with a real card, but the live key and the
+live signing secret can both be proven before any customer pays, with no
+charge:
+
+- **The signing secret.** Add one harmless event to the live destination for a
+  minute (`customer.created`), then create a customer by hand in the Dashboard
+  and delete it. Stripe's delivery for that event reads **200** when the secret
+  in Vercel is this destination's, and **400** when it is not (the server log
+  then has a `[card] webhook signature check failed` line). Take the extra
+  event off again. The app answers an event it does not handle with a 200 and
+  does nothing with it.
+- **The key.** Open an unpaid invoice's link, tap Pay, and go back from
+  Stripe's page without entering a card. Stripe's page opening at all means
+  the key works and may open checkouts; the invoice then reads "No charge was
+  made."
+
+What is left for the first real payment is the key's Read rows (PaymentIntents,
+Charges, Balance), which only a settled charge uses. Read the ledger after it.
+A payment, a fee, and (if one was added) a tip, written a second or two before
+the customer's page came back, means everything is right.
+
+A key or a signing secret pasted with a space or a line break on its end is
+tidied before use. If the key and the signing secret are ever from different
+modes (one test, one live), the webhook refuses every report with a 409 and a
+`[card] ... must come from the same mode` log line, and writes nothing.
 
 ## What Stripe's page offers besides a card
 
@@ -221,6 +242,29 @@ Two things keep a customer from paying the same bill twice:
   pay button. The page says the payment went through and asks them not to pay
   again.
 
+When the return page cannot ask Stripe what became of a checkout (Stripe slow
+or down, this server failing), `/api/pay/session-state` answers 502, never
+"no such checkout". The page says it could not check and asks the customer not
+to pay again, asks three more times by itself (three seconds apart), and
+remembers the checkout for the next visit. Only Stripe's own "no such
+checkout" is read as "nothing moved". A re-read of the invoice or estimate
+that fails (a phone with no signal, just back from Stripe's page) leaves the
+document on screen; only the database saying there is no such document shows
+"this link isn't valid".
+
+A customer who changes the tip and then changes it back inside the same half
+hour sends a request identical to their first one, and Stripe answers an
+identical request from memory: the first checkout, as it read when it was
+made, although opening the second one closed it. So `/api/pay/session` looks
+an answer from Stripe's memory up as it stands now. Still open: it is handed
+back (the repeat tap). Closed: a new checkout is opened. Already paid: no
+second checkout, the customer is sent to the return page for the one they
+paid, which records it.
+
+A report to the webhook whose signature does not check is refused with a 400
+and a `[card] webhook signature check failed` line in the server log. With the
+wrong signing secret set, every report ends that way.
+
 A customer who leaves Stripe's page without paying comes back by one of three
 roads, and all three end at "No charge was made." Stripe's own back arrow
 returns to `?canceled=1`. The browser's back button, and a swipe back on a
@@ -256,7 +300,13 @@ owner's rehearsal on test keys is shown Stripe's message itself.
   the server (`isOwnerRequest`), not only in what the page shows.
 - The amount comes from Stripe's settled figure, and only a USD charge is
   accepted. With the live webhook secret in place, a test-mode event fails the
-  signature check and cannot post into the ledger.
+  signature check and cannot post into the ledger; and a report from the other
+  mode than the site's key is refused even when its signature checks.
+- A charge that Stripe shows as refunded or disputed, in whole or in part, is
+  never written to a job by the app: not from the customer's old return link
+  (which reaches the recorder without a sign-in), and not from a report sent
+  again. The checkout itself stays "paid" in Stripe for ever, so the recorder
+  looks at the charge.
 - The redirect back from Checkout is built from the shop's own domain, never
   from the request's `Origin` header, so a forwarded link can't send a paying
   customer to a look-alike page afterward.
@@ -267,8 +317,15 @@ owner's rehearsal on test keys is shown Stripe's message itself.
 
 - A refund or a dispute made in Stripe does not come back into the app. Record
   it by hand on the job: refund in Stripe first, then delete that payment on
-  the job. Do not use "Resend" on that payment's webhook event in Stripe
-  afterwards: with its row gone, the event would post the payment again.
+  the job (after a part refund, enter what was kept by hand). In that order
+  the app leaves the job alone afterwards (above). The other order is not
+  guarded: a payment deleted on the job while Stripe still shows its charge
+  as paid and whole is written again the next time its return link is opened
+  or its report is sent.
+- A customer who pays, is refunded, has the payment deleted, and tries to pay
+  the same amount with the same tip again inside the same half hour is sent
+  back to the invoice instead of to a new checkout. It clears by itself when
+  the half hour turns.
 - An extra-work estimate with a deposit, written against a job that is
   finished and paid in full, shows the customer "Deposit received" before
   anything was paid, until the owner taps "Start a new job". The card checkout

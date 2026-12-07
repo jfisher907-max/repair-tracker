@@ -1,7 +1,14 @@
 import type Stripe from 'stripe'
 import { after } from 'next/server'
 import { alertIfOdd, alertNotRecorded } from '@/lib/card-guard'
-import { bookFeeWhenReady, externalRefOf, recordCheckoutSession, stripeClient } from '@/lib/payments-server'
+import {
+  bookFeeWhenReady,
+  cardPaymentsMode,
+  externalRefOf,
+  recordCheckoutSession,
+  stripeClient,
+  webhookSecret,
+} from '@/lib/payments-server'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -25,7 +32,7 @@ const HANDLED = new Set(['checkout.session.completed', 'checkout.session.async_p
 
 export async function POST(request: Request) {
   const stripe = stripeClient()
-  const secret = process.env.STRIPE_WEBHOOK_SECRET
+  const secret = webhookSecret()
   if (!stripe || !secret) {
     return Response.json({ error: 'webhook not configured' }, { status: 501 })
   }
@@ -39,11 +46,28 @@ export async function POST(request: Request) {
   try {
     event = stripe.webhooks.constructEvent(raw, signature, secret)
   } catch (e) {
-    // A bad signature means it did not come from Stripe. Never act on it.
-    return Response.json(
-      { error: `signature check failed: ${e instanceof Error ? e.message : 'unknown'}` },
-      { status: 400 },
+    // A bad signature means it did not come from Stripe, or that the signing
+    // secret set here is not this destination's. Never act on it. Why goes to
+    // the log, where the owner's side can find it: with the wrong secret EVERY
+    // report from Stripe ends here, and until now nothing said so. The caller
+    // is told no more than that it failed.
+    console.error(`[card] webhook signature check failed: ${e instanceof Error ? e.message : 'unknown'}`)
+    return Response.json({ error: 'signature check failed' }, { status: 400 })
+  }
+
+  // Signed, but from the other side of Stripe: a sandbox report while this
+  // site runs on live keys, or the reverse. That means the key and the signing
+  // secret set here are not from the same mode, and writing the report would
+  // put test money in the real ledger. Refused, not ignored, so Stripe keeps
+  // trying and the report is written once the two are put right.
+  const liveSite = cardPaymentsMode() === 'live'
+  if (event.livemode !== liveSite) {
+    console.error(
+      `[card] webhook report ${event.id} is ${event.livemode ? 'live' : 'test'} mode and this site runs on ` +
+        `${liveSite ? 'live' : 'test'} keys, so it was not written. ` +
+        'STRIPE_SECRET_KEY and STRIPE_WEBHOOK_SECRET must come from the same mode.',
     )
+    return Response.json({ error: 'wrong mode' }, { status: 409 })
   }
 
   if (!HANDLED.has(event.type)) {

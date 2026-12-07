@@ -31,7 +31,8 @@ export async function GET(request: Request) {
 
   const url = new URL(request.url)
   const cs = url.searchParams.get('cs') ?? ''
-  const token = url.searchParams.get('token') ?? ''
+  // Lower case, as the checkout's own metadata carries it (see the session route).
+  const token = (url.searchParams.get('token') ?? '').toLowerCase()
   const kind = url.searchParams.get('kind') === 'quote' ? 'quote' : 'invoice'
   if (!SESSION_ID.test(cs) || !UUID.test(token)) {
     return Response.json({ error: 'bad request' }, { status: 400 })
@@ -40,19 +41,27 @@ export async function GET(request: Request) {
   let session
   try {
     session = await stripe.checkout.sessions.retrieve(cs)
-  } catch {
-    return Response.json({ error: 'unknown session' }, { status: 404 })
+  } catch (e) {
+    // Only Stripe's own "no such checkout" is an answer. Anything else (Stripe
+    // slow or down, a refused key) is this server failing to ASK, and the page
+    // must not read that as "nothing moved" and offer to take the money again:
+    // a 5xx makes it say it could not check, and keep asking.
+    if (stripeSaysMissing(e)) return Response.json({ error: 'unknown session' }, { status: 404 })
+    console.error(`[card] could not ask Stripe about a checkout: ${e instanceof Error ? e.message : String(e)}`)
+    return Response.json({ error: 'could not check' }, { status: 502 })
   }
 
   const expected = kind === 'quote' ? session.metadata?.quote_token : session.metadata?.invoice_token
-  if (!expected || expected !== token) {
+  if (!expected || expected.toLowerCase() !== token) {
     return Response.json({ error: 'unknown session' }, { status: 404 })
   }
 
   let recorded = false
+  let takenBack = false
   if (session.payment_status === 'paid') {
     const result = await recordCheckoutSession(stripe, session)
     recorded = result.ok
+    takenBack = !result.ok && result.takenBack === true
     // The page is told only "not recorded yet". The reason goes to the log; the
     // owner's email about it comes from the webhook, which fails the same way.
     if (!result.ok) console.error(`[card] return page could not record ${externalRefOf(session)}: ${result.error}`)
@@ -65,11 +74,21 @@ export async function GET(request: Request) {
     }
   }
 
+  const paid = session.payment_status === 'paid' && !takenBack
   return Response.json({
     enabled: true,
     status: session.status,
-    payment_status: session.payment_status,
+    // A charge refunded or disputed afterwards is not a payment the page
+    // should thank anyone for, or hold the pay button back over: the page
+    // shows the document as the job's own ledger has it.
+    payment_status: takenBack ? 'refunded' : session.payment_status,
     recorded,
-    tip_cents: session.payment_status === 'paid' ? (tipFromMetadata(session.metadata) ?? 0) : 0,
+    tip_cents: paid ? (tipFromMetadata(session.metadata) ?? 0) : 0,
   })
+}
+
+/** Stripe's own answer that there is no such checkout for this key. */
+function stripeSaysMissing(e: unknown): boolean {
+  const err = e as { code?: unknown; statusCode?: unknown } | null
+  return err?.code === 'resource_missing' || err?.statusCode === 404
 }

@@ -1,4 +1,5 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
+import type Stripe from 'stripe'
 import { after } from 'next/server'
 import { createClient } from '@supabase/supabase-js'
 import {
@@ -32,6 +33,21 @@ const MIN_CHARGE = 50
  *  60–90 min because expires_at is anchored three buckets ahead. Short enough
  *  that a changed invoice/deposit can't be paid at an old figure much later. */
 const SESSION_TTL_SECONDS = 30 * 60
+
+/** How many closed checkouts in a row are followed before a key of its own is
+ *  taken (see the reopen loop). Each round is two calls to Stripe. */
+const MAX_REOPENS = 4
+
+/**
+ * Whether Stripe answered from its memory of an earlier, identical request
+ * instead of making a new checkout. Stripe says so in a header; the age of the
+ * session is the second opinion, for a client that does not hand headers over.
+ */
+function wasReplayed(session: Stripe.Response<Stripe.Checkout.Session>, askedAtSeconds: number): boolean {
+  const headers = session.lastResponse?.headers as Record<string, unknown> | undefined
+  if (String(headers?.['idempotent-replayed'] ?? '').toLowerCase() === 'true') return true
+  return typeof session.created === 'number' && session.created < askedAtSeconds - 10
+}
 
 /**
  * Opens a Stripe Checkout session for ONE of:
@@ -76,8 +92,11 @@ export async function POST(request: Request) {
   let tipRaw: unknown
   try {
     const body = await request.json()
-    token = String(body?.token ?? '')
-    quoteToken = String(body?.quoteToken ?? '')
+    // Lower case from here on. The database reads a token the same in either
+    // case, but the checkout's metadata keeps it as written, and both the
+    // one-open-checkout guard and the return page match on that text.
+    token = String(body?.token ?? '').toLowerCase()
+    quoteToken = String(body?.quoteToken ?? '').toLowerCase()
     tipRaw = body?.tipCents
   } catch {
     return Response.json({ error: 'bad request' }, { status: 400 })
@@ -231,10 +250,13 @@ export async function POST(request: Request) {
   // metadata is in there too: an estimate approved again inside the same
   // half-hour carries a new approved_at, which is a changed param.
   const keyMaterial = JSON.stringify({ idempotencyKey, name, description, amount, tip, successUrl, cancelUrl, bucket, metadata })
-  idempotencyKey = `${idempotencyKey}_${createHash('sha256').update(keyMaterial).digest('hex').slice(0, 24)}`
+  const keyStem = idempotencyKey
+  idempotencyKey = `${keyStem}_${createHash('sha256').update(keyMaterial).digest('hex').slice(0, 24)}`
 
   try {
-    const session = await stripe.checkout.sessions.create(
+    const askedAt = Math.floor(Date.now() / 1000)
+    // The same request each time it is sent; only the key differs (below).
+    const open = (key: string) => stripe.checkout.sessions.create(
       {
         mode: 'payment',
         // Card family only (includes Apple Pay / Google Pay / Link): keeps
@@ -276,13 +298,50 @@ export async function POST(request: Request) {
         success_url: successUrl,
         cancel_url: cancelUrl,
       },
-      { idempotencyKey },
+      { idempotencyKey: key },
     )
+
+    // A key Stripe has seen before gets back the answer it gave the FIRST time,
+    // as it read then: "open", with its URL, also when that checkout has been
+    // closed since. That is what a repeat tap wants. It is not what a customer
+    // wants who chose no tip, went back and chose $10 (which closed the first
+    // checkout, below), then went back to no tip inside the same half hour:
+    // identical request, same key, and they would be handed the closed
+    // checkout, with the open one closed behind them for good measure. So an
+    // answer from Stripe's memory is looked up as it stands now.
+    let session = await open(idempotencyKey)
+    let paidAlready: string | null = null
+    for (let hop = 0; wasReplayed(session, askedAt); hop++) {
+      const now = await stripe.checkout.sessions.retrieve(session.id)
+      // Still open: the repeat tap. Hand the same one back.
+      if (now.status === 'open') break
+      if (now.status === 'complete') {
+        // Paid on that checkout, and the invoice has not caught up or this
+        // request would have been refused above. No second checkout: the
+        // customer goes to the return page for the one they paid, which
+        // records it and says so.
+        paidAlready = now.id
+        break
+      }
+      // Closed. Open a new one under a key that follows from the closed one,
+      // so two taps at once still agree on which. After a few rounds of the
+      // same two choices, stop following the chain and take a key of its own.
+      const link = hop < MAX_REOPENS ? `${idempotencyKey}|${now.id}` : `${idempotencyKey}|${randomUUID()}`
+      idempotencyKey = `${keyStem}_${createHash('sha256').update(link).digest('hex').slice(0, 24)}`
+      session = await open(idempotencyKey)
+      if (hop >= MAX_REOPENS) break
+    }
+
+    const doc: CardDoc = quoteToken ? { kind: 'quote', token: quoteToken } : { kind: 'invoice', token }
+    if (paidAlready) {
+      const settled = paidAlready
+      after(() => expireOtherCheckouts(stripe, settled, doc))
+      return Response.json({ url: `${returnUrl}?${successFlag}&cs=${settled}`, cs: settled })
+    }
     if (!session.url) throw new Error('Stripe returned no checkout URL')
     // One open checkout per document: close the earlier ones once the customer
     // has their answer (lib/card-guard). A repeat tap gets this same session
     // back, and it is the one left open.
-    const doc: CardDoc = quoteToken ? { kind: 'quote', token: quoteToken } : { kind: 'invoice', token }
     const opened = session.id
     after(() => expireOtherCheckouts(stripe, opened, doc))
     // The session id goes back with the URL (which already carries it) so the

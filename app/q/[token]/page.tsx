@@ -7,7 +7,13 @@ import { useDocumentTitle } from '@/lib/title'
 import { formatCents } from '@/lib/money'
 import { supabase } from '@/lib/supabase'
 import { depositForRule } from '@/lib/billing'
-import { leaveForCheckout, returnWords, useCheckoutReturn, usePageRestored } from '@/lib/checkout-return'
+import {
+  CHECKOUT_NOT_OPENED,
+  leaveForCheckout,
+  returnWords,
+  useCheckoutReturn,
+  usePageRestored,
+} from '@/lib/checkout-return'
 import { checkoutHeaders, useCardOffer } from '@/lib/card-offer'
 import CardTestNote from '@/components/public/CardTestNote'
 import SharedPhotos from '@/components/public/SharedPhotos'
@@ -82,13 +88,19 @@ export default function PublicQuotePage({ params }: { params: Promise<{ token: s
     )
     const { data, error } = await supabase.rpc('get_public_quote', { token })
     if (error || !data) {
-      setQuote('missing')
+      // No such estimate (the database said so): the link is not valid. A read
+      // that FAILED says nothing about the estimate, so one already on screen
+      // stays there (as on the invoice page).
+      setQuote((was) => (error && was && was !== 'missing' ? was : 'missing'))
       return
     }
     setQuote(data as PublicQuote)
   }, [token])
 
   useEffect(() => {
+    // load is async: its setState runs when the read comes back, not in this
+    // effect's body, which is what the rule is about.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     load()
   }, [load])
 
@@ -101,6 +113,7 @@ export default function PublicQuotePage({ params }: { params: Promise<{ token: s
   async function payDeposit() {
     setPaying(true)
     setPayError(null)
+    let refusal = CHECKOUT_NOT_OPENED
     try {
       const res = await fetch('/api/pay/session', {
         method: 'POST',
@@ -110,14 +123,21 @@ export default function PublicQuotePage({ params }: { params: Promise<{ token: s
       // An answer that is not JSON (a server fault page) is a failure too, in
       // plain words rather than a parser's.
       const body = await res.json().catch(() => null)
-      if (!res.ok || !body?.url) {
-        throw new Error(body?.error || 'The card checkout could not be opened. Please try again in a minute.')
+      if (res.ok && body?.url) {
+        leaveForCheckout('quote', token, body)
+        return
       }
-      leaveForCheckout('quote', token, body)
-    } catch (e) {
-      setPayError(e instanceof Error ? e.message : String(e))
-      setPaying(false)
+      // The server's own reason, when it gave one.
+      if (typeof body?.error === 'string' && body.error) refusal = body.error
+      // Refused because the estimate is no longer what this page shows (the
+      // deposit was covered meanwhile): read it again.
+      if (res.status === 409) void load()
+    } catch {
+      // No answer at all (no signal, a dropped connection). The browser's own
+      // words for that ("Failed to fetch") are not for a customer.
     }
+    setPayError(refusal)
+    setPaying(false)
   }
 
   const loaded = quote && quote !== 'missing' ? quote : null

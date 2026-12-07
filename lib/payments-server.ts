@@ -11,9 +11,23 @@ import { clientForRequest } from './server'
 const SUPABASE_URL =
   process.env.NEXT_PUBLIC_SUPABASE_URL ?? 'https://kccmalbgfekapedgvhar.supabase.co'
 
+/**
+ * The Stripe key as it is set, less the space or line break a paste into the
+ * host's settings can leave on either end. Such a key reads as right and is
+ * refused by Stripe on every call. It never leaves the server.
+ */
+function stripeKey(): string {
+  return (process.env.STRIPE_SECRET_KEY ?? '').trim()
+}
+
+/** Stripe's signing secret for the webhook, tidied the same way. '' = not set. */
+export function webhookSecret(): string {
+  return (process.env.STRIPE_WEBHOOK_SECRET ?? '').trim()
+}
+
 /** Card payments are opt-in: with no keys set the app behaves exactly as before. */
 export function cardPaymentsConfigured(): boolean {
-  return Boolean(process.env.STRIPE_SECRET_KEY)
+  return stripeKey() !== ''
 }
 
 /**
@@ -67,14 +81,14 @@ export async function isOwnerRequest(request: Request): Promise<boolean> {
  * The key itself never leaves the server.
  */
 export function cardPaymentsMode(): 'live' | 'test' | null {
-  const key = process.env.STRIPE_SECRET_KEY ?? ''
+  const key = stripeKey()
   if (/^(sk|rk)_live_/.test(key)) return 'live'
   if (/^(sk|rk)_test_/.test(key)) return 'test'
   return null
 }
 
 export function stripeClient(): Stripe | null {
-  const key = process.env.STRIPE_SECRET_KEY
+  const key = stripeKey()
   if (!key) return null
   return new Stripe(key)
 }
@@ -136,7 +150,22 @@ export type RecordResult =
        *  Usually false on the first record of a payment: see bookFeeWhenReady. */
       feeKnown: boolean
     }
-  | { ok: false; error: string; retry: boolean }
+  | {
+      ok: false
+      error: string
+      retry: boolean
+      /** Stripe shows the charge refunded or disputed. Nothing is written for
+       *  it, by any caller: see the look at the charge in recordCheckoutSession. */
+      takenBack?: true
+    }
+
+/**
+ * How long the look at the charge may take. It runs BEFORE the payment is
+ * written, so without a limit a slow Stripe could use up the whole request
+ * (the SDK's own limit is 80 seconds a try) and the payment would not be
+ * written at all. The fee has its later looks (bookFeeWhenReady) either way.
+ */
+const CHARGE_LOOK = { timeout: 5000, maxNetworkRetries: 1 } as const
 
 function paymentIntentIdOf(session: Stripe.Checkout.Session): string | undefined {
   return typeof session.payment_intent === 'string'
@@ -187,20 +216,39 @@ export async function recordCheckoutSession(
   // presentment ever slipped through.
   let feeCents: number | null = null
   let settledUsd: number | null = null
+  let takenBack = false
   try {
     if (paymentIntentId) {
-      const intent = await stripe.paymentIntents.retrieve(paymentIntentId, {
-        expand: ['latest_charge.balance_transaction'],
-      })
-      const charge = intent.latest_charge as Stripe.Charge | null
-      const balanceTx = charge?.balance_transaction as Stripe.BalanceTransaction | null
-      if (balanceTx && typeof balanceTx.fee === 'number') feeCents = balanceTx.fee
-      if (balanceTx && balanceTx.currency === 'usd' && typeof balanceTx.amount === 'number') {
-        settledUsd = balanceTx.amount
+      const intent = await stripe.paymentIntents.retrieve(
+        paymentIntentId,
+        { expand: ['latest_charge.balance_transaction'] },
+        CHARGE_LOOK,
+      )
+      const charge = intent.latest_charge
+      if (charge && typeof charge === 'object') {
+        takenBack = charge.refunded === true || (charge.amount_refunded ?? 0) > 0 || charge.disputed === true
+        const balanceTx = charge.balance_transaction
+        if (balanceTx && typeof balanceTx === 'object') {
+          if (typeof balanceTx.fee === 'number') feeCents = balanceTx.fee
+          if (balanceTx.currency === 'usd' && typeof balanceTx.amount === 'number') {
+            settledUsd = balanceTx.amount
+          }
+        }
       }
     }
   } catch {
-    // Fee lookup is optional; the payment itself still gets recorded.
+    // The look is optional; the payment itself still gets recorded.
+  }
+
+  // A checkout stays "paid" in Stripe for ever, also after its charge has been
+  // refunded or disputed. Recording it then would put back money the owner has
+  // taken off the job by hand (refund in Stripe, delete the payment), and the
+  // customer's old return link reaches this recorder without signing in. So a
+  // charge Stripe shows as taken back, in whole or in part, is never written
+  // from here: what the job should carry after a refund is the owner's entry.
+  // Not a retry: asking again gets the same answer.
+  if (takenBack) {
+    return { ok: false, error: 'refunded or disputed in Stripe, so not written', retry: false, takenBack: true }
   }
 
   let amount: number | null = null

@@ -6,7 +6,13 @@ import { formatCents } from '@/lib/money'
 import { BRAND_NAME } from '@/lib/brand'
 import { useDocumentTitle } from '@/lib/title'
 import { supabase } from '@/lib/supabase'
-import { leaveForCheckout, returnWords, useCheckoutReturn, usePageRestored } from '@/lib/checkout-return'
+import {
+  CHECKOUT_NOT_OPENED,
+  leaveForCheckout,
+  returnWords,
+  useCheckoutReturn,
+  usePageRestored,
+} from '@/lib/checkout-return'
 import { checkoutHeaders, useCardOffer } from '@/lib/card-offer'
 import { tipOfPick, type TipPick } from '@/lib/card-tip'
 import CardTestNote from '@/components/public/CardTestNote'
@@ -74,8 +80,14 @@ export default function PublicInvoicePage({ params }: { params: Promise<{ token:
 
   const reload = useCallback(() => {
     supabase.rpc('get_public_invoice', { token }).then(({ data, error }) => {
-      if (error || !data) setInvoice('missing')
-      else setInvoice(data as PublicInvoice)
+      if (data && !error) setInvoice(data as PublicInvoice)
+      // The database answered and there is no such invoice (a bad link, or one
+      // voided since): say so. A read that FAILED says nothing about the
+      // invoice, so one already on screen stays there. The page reads again
+      // after a payment, often on a phone just back from Stripe's page, and a
+      // dropped connection then must not turn a paid invoice into "this link
+      // isn't valid".
+      else setInvoice((was) => (error && was && was !== 'missing' ? was : 'missing'))
     })
   }, [token])
 
@@ -110,6 +122,7 @@ export default function PublicInvoicePage({ params }: { params: Promise<{ token:
     if (!tip.ok) return
     setPaying(true)
     setPayError(null)
+    let refusal = CHECKOUT_NOT_OPENED
     try {
       const res = await fetch('/api/pay/session', {
         method: 'POST',
@@ -121,14 +134,22 @@ export default function PublicInvoicePage({ params }: { params: Promise<{ token:
       // An answer that is not JSON (a server fault page) is a failure too, in
       // plain words rather than a parser's.
       const body = await res.json().catch(() => null)
-      if (!res.ok || !body?.url) {
-        throw new Error(body?.error || 'The card checkout could not be opened. Please try again in a minute.')
+      if (res.ok && body?.url) {
+        leaveForCheckout('invoice', token, body)
+        return
       }
-      leaveForCheckout('invoice', token, body)
-    } catch (e) {
-      setPayError(e instanceof Error ? e.message : String(e))
-      setPaying(false)
+      // The server's own reason, when it gave one.
+      if (typeof body?.error === 'string' && body.error) refusal = body.error
+      // Refused because the invoice is no longer what this page shows (paid or
+      // voided meanwhile, or the balance moved): read it again, so the page
+      // stops offering what the server will not do.
+      if (res.status === 409) reload()
+    } catch {
+      // No answer at all (no signal, a dropped connection). The browser's own
+      // words for that ("Failed to fetch") are not for a customer.
     }
+    setPayError(refusal)
+    setPaying(false)
   }
 
 
