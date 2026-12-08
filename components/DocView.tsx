@@ -336,6 +336,11 @@ export default function DocView({ doc }: { doc: DocData }) {
             <p>{paper.quoteFooter}</p>
           ) : (
             <>
+              {/* The owner's words (2026-12-08): "a thank you for trusting us
+                  with your business statement onto the invoices". Every
+                  invoice, car or aircraft, but not a void one: nobody is being
+                  thanked for a bill that was cancelled. */}
+              {!isVoid && <p className="doc-thanks">Thank you for trusting us with your business.</p>}
               {doc.paymentInstructions && (
                 <p>
                   <b>Payment:</b> {doc.paymentInstructions}

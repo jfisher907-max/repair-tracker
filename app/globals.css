@@ -2907,6 +2907,15 @@ a.core-job-head:focus-visible { outline: none; box-shadow: var(--focus-ring); }
   color: var(--doc-muted);
 }
 .doc-foot p { margin: 0; white-space: pre-wrap; }
+/* The invoice's thank-you: its own row at the head of the footer, in the
+   paper's display face and full ink, so it reads as a sign-off, not small print. */
+.doc-foot p.doc-thanks {
+  flex-basis: 100%;
+  font-family: var(--font-doc-display), Arial, sans-serif;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--doc-ink);
+}
 /* AS 45.45.210 wants this "conspicuously printed": its own row, in normal
    ink — not the muted small print around it. */
 .doc-foot p.doc-legal { flex-basis: 100%; font-size: 12.5px; font-weight: 500; color: var(--doc-ink); }
