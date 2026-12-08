@@ -132,16 +132,16 @@ export default function JobInspection({
                     Share report
                   </button>
                 )}
-                {/* The report written out as an email: the mail app, or Gmail
-                    on a device set to (EmailHandoff). */}
-                {email && <EmailButton email={email} from={report.business?.email} onTap={() => setEmailFor(r.id)} />}
+                {/* The report written out as an email, in parts to copy
+                    (EmailHandoff). */}
+                {email && <EmailButton onTap={() => setEmailFor(r.id)} />}
                 <Link className="btn btn-sm" href={`/inspections/${r.id}`}>
                   {r.status === 'final' ? 'View' : 'Continue'}
                 </Link>
               </div>
             </div>
-            {/* After every Email tap: who it is to, which address it leaves
-                from, and the ways that need no mail app. */}
+            {/* The Email button's card: who it is to, which address to send
+                it from, and each part to copy. */}
             {email && emailFor === r.id && (
               <EmailCard
                 email={email}

@@ -347,11 +347,9 @@ export default function InspectionPage({ params }: { params: Promise<{ id: strin
                     Share the link
                   </button>
                 )}
-                {/* The report written out as an email: the mail app, or Gmail
-                    on a device set to (EmailHandoff). */}
-                {email && (
-                  <EmailButton email={email} from={shared?.business?.email} size="md" onTap={() => setEmailOpened(true)} />
-                )}
+                {/* The report written out as an email, in parts to copy
+                    (EmailHandoff). */}
+                {email && <EmailButton size="md" onTap={() => setEmailOpened(true)} />}
                 <button
                   className="btn"
                   onClick={() => saveIns({ link_revoked_at: ins.link_revoked_at ? null : new Date().toISOString() })}
@@ -359,8 +357,8 @@ export default function InspectionPage({ params }: { params: Promise<{ id: strin
                   {ins.link_revoked_at ? 'Turn the link back on' : 'Turn the link off'}
                 </button>
               </div>
-              {/* After every Email tap: who it is to, which address it leaves
-                  from, and the ways that need no mail app. */}
+              {/* The Email button's card: who it is to, which address to send
+                  it from, and each part to copy. */}
               {email && emailOpened && (
                 <EmailCard
                   email={email}

@@ -3,10 +3,10 @@
 // 2026-12-01, on "Share report" at the shop computer: "it opens up gmail but
 // no preview or verbiage like the quote, just a link."
 //
-// The same approach as the other two: a mailto: link (or Gmail's own
-// new-message page, components/EmailHandoff) with the To, Subject and Body
-// filled in, so it leaves from the shop's own address and he can read or
-// change it first.
+// The same approach as the other two: the To, Subject and Body written out,
+// to copy into a new email or open as a mailto: link or Gmail's own
+// new-message page (components/EmailHandoff), so it leaves from the shop's
+// own address and he can read or change it first.
 //
 // A mailto body is PLAIN TEXT, so the email is the report's headline and its
 // findings in lines; the drawings (the body damage chart, the pad and tire

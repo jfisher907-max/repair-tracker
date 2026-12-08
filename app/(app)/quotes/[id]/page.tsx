@@ -57,9 +57,9 @@ export default function QuoteDetailPage({ params }: { params: Promise<{ id: stri
   const [settings, setSettings] = useState<Settings | null>(null)
   const [editing, setEditing] = useState(false)
   const [shareMsg, setShareMsg] = useState('')
-  /** The mail app was opened with the estimate filled in. */
+  /** The Email button was tapped: show its card (and Undo). */
   const [emailOpened, setEmailOpened] = useState(false)
-  /** The tap that opened it also moved the quote from draft to sent. */
+  /** The email's text, copied or opened from it, moved the quote from draft to sent. */
   const [emailMarkedSent, setEmailMarkedSent] = useState(false)
   const [converting, setConverting] = useState(false)
   /** Recording a customer decision that arrived off-line (phone, in person, text). */
@@ -268,9 +268,9 @@ export default function QuoteDetailPage({ params }: { params: Promise<{ id: stri
   }
 
   /**
-   * The same estimate as an email, for customers who only use email: opens
-   * Jake's mail app with the To, Subject and Body filled in, the way Send link
-   * fills a text. Built from `doc`, the figures the estimate itself prints, so
+   * The same estimate as an email, for customers who only use email: the To,
+   * Subject and Body for Jake to copy into a new email (or open written out),
+   * the way Send link fills a text. Built from `doc`, the figures the estimate itself prints, so
    * the email cannot disagree with it or show anything the link does not.
    */
   const email = buildQuoteEmail({
@@ -721,29 +721,15 @@ export default function QuoteDetailPage({ params }: { params: Promise<{ id: stri
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <button className="btn btn-sm btn-primary" onClick={shareLink}>Send link</button>
-          {/* Opens the mail app, or Gmail on a device set to (EmailHandoff). */}
+          {/* Opens the card below with the email in parts to copy (EmailHandoff). */}
           <EmailButton
-            email={email}
-            from={doc.business.email}
             onTap={() => {
               if (needsAircraft) {
                 alert(paperErrorWords('quote_needs_aircraft'))
-                return false
+                return
               }
               setEmailOpened(true)
-              // The customer's link only takes an approval once the quote is
-              // SENT (respond_public_quote), so a draft is marked sent on the
-              // tap, not after: an email that asks for an approval its link
-              // then refuses is the worse mistake. Neither a mailto: nor a
-              // Gmail tab can report whether the email went, so the card
-              // below offers Undo. Neither unloads the page, so this save
-              // finishes while the email opens.
-              if (quote!.status === 'draft') {
-                setEmailMarkedSent(true)
-                void setStatus('sent')
-              } else {
-                setEmailMarkedSent(false)
-              }
+              setEmailMarkedSent(false)
             }}
           />
           <button className="btn btn-sm" onClick={() => window.print()}>Print</button>
@@ -822,14 +808,28 @@ export default function QuoteDetailPage({ params }: { params: Promise<{ id: stri
           <p className="text-sm" role="status" style={{ color: 'var(--status-wait-fg)' }}>{landMsg}</p>
         )}
         {shareMsg && <p className="text-sm" style={{ color: 'var(--green)' }}>{shareMsg}</p>}
-        {/* After every Email tap: a page cannot tell whether a mail app opened,
-            so the ways that need none are always on offer (EmailHandoff). */}
+        {/* The Email button's card: the address, subject and text to copy,
+            or open it written out in Gmail or the mail app (EmailHandoff). */}
         {emailOpened && (
           <EmailCard
             email={email}
             from={doc.business.email}
             what={paper.quoteLower}
             customerName={customer?.name ?? ''}
+            onSend={() => {
+              // The customer's link only takes an approval once the quote is
+              // SENT (respond_public_quote), so a draft is marked sent the
+              // first time the text leaves the card (it carries the link),
+              // before it can reach anyone: an email that asks for an
+              // approval its link then refuses is the worse mistake. A copied
+              // text or a Gmail tab cannot report whether the email went, so
+              // the card offers Undo. Nothing unloads the page, so this save
+              // finishes.
+              if (quote.status === 'draft') {
+                setEmailMarkedSent(true)
+                void setStatus('sent')
+              }
+            }}
             onClose={() => {
               setEmailOpened(false)
               setEmailMarkedSent(false)

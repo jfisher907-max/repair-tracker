@@ -42,9 +42,10 @@ export default function InvoiceDetailPage({ params }: { params: Promise<{ id: st
   const [customerEmail, setCustomerEmail] = useState<string | null>(null)
   /** Whether the customer's link offers Pay by card right now. */
   const [cardOffered, setCardOffered] = useState(false)
-  /** The Email button was tapped: show what it did (and Undo). */
+  /** The Email button was tapped: show its card (and Undo). */
   const [emailOpened, setEmailOpened] = useState(false)
-  /** ...and that tap marked a draft as sent. Holds the sent date it replaced,
+  /** ...and the email's text, copied or opened from it, marked a draft as
+   *  sent. Holds the sent date it replaced,
    *  so Undo puts back a draft that had been issued before (a paid invoice that
    *  fell back to draft keeps its sent_at) instead of making it look unsent. */
   const [emailMarkedSent, setEmailMarkedSent] = useState<{ prevSentAt: string | null } | null>(null)
@@ -301,8 +302,8 @@ export default function InvoiceDetailPage({ params }: { params: Promise<{ id: st
 
   /**
    * The same invoice as an email, the invoice-side twin of the estimate's
-   * Email button: opens Jake's mail app with the To, Subject and Body filled
-   * in. Built from `doc`, the figures this invoice prints, so the email cannot
+   * Email button: the To, Subject and Body for Jake to copy into a new email,
+   * or to open written out in Gmail or the mail app. Built from `doc`, the figures this invoice prints, so the email cannot
    * disagree with it or show anything the customer's link does not.
    */
   const email = buildInvoiceEmail({
@@ -395,24 +396,11 @@ export default function InvoiceDetailPage({ params }: { params: Promise<{ id: st
           <button className="btn btn-sm btn-primary" onClick={shareLink}>Send link</button>
           {/* A void invoice's link no longer opens, so there is nothing to email. */}
           {invoice.status !== 'void' && (
-            // Opens the mail app, or Gmail on a device set to (EmailHandoff).
+            // Opens the card below with the email in parts to copy (EmailHandoff).
             <EmailButton
-              email={email}
-              from={doc.business.email}
               onTap={() => {
                 setEmailOpened(true)
-                // Send link marks a draft sent once the share goes, but
-                // neither a mailto: nor a Gmail tab can report whether the
-                // email went. So the tap marks it sent, as the estimate's
-                // Email button does, and the card below offers Undo. Neither
-                // unloads the page, so this save finishes while the email
-                // opens.
-                if (invoice.status === 'draft') {
-                  setEmailMarkedSent({ prevSentAt: invoice.sent_at })
-                  void patch({ status: 'sent', sent_at: new Date().toISOString() })
-                } else {
-                  setEmailMarkedSent(null)
-                }
+                setEmailMarkedSent(null)
               }}
             />
           )}
@@ -772,14 +760,25 @@ export default function InvoiceDetailPage({ params }: { params: Promise<{ id: st
           </div>
         )}
         {shareMsg && <p className="text-sm" style={{ color: 'var(--green)' }}>{shareMsg}</p>}
-        {/* After every Email tap: a page cannot tell whether a mail app opened,
-            so the ways that need none are always on offer (EmailHandoff). */}
+        {/* The Email button's card: the address, subject and text to copy,
+            or open it written out in Gmail or the mail app (EmailHandoff). */}
         {emailOpened && (
           <EmailCard
             email={email}
             from={doc.business.email}
             what="invoice"
             customerName={invoice.customer_name}
+            onSend={() => {
+              // Send link marks a draft sent once the share goes, but a
+              // copied text or a Gmail tab cannot report whether the email
+              // went. So the first time the text leaves the card (it carries
+              // the link) marks it sent, and the card offers Undo. Nothing
+              // unloads the page, so this save finishes.
+              if (invoice.status === 'draft') {
+                setEmailMarkedSent({ prevSentAt: invoice.sent_at })
+                void patch({ status: 'sent', sent_at: new Date().toISOString() })
+              }
+            }}
             onClose={() => {
               setEmailOpened(false)
               setEmailMarkedSent(null)
