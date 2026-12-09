@@ -114,6 +114,27 @@ export function serviceClient() {
   })
 }
 
+/**
+ * Notes on the invoice that the customer tapped Pay and Stripe's payment page
+ * was handed to them (migration 0077), for the owner's "Customer's link" list
+ * on the invoice. Writes through log_invoice_pay_started only, which the
+ * service key alone may call. Runs after the customer has their answer and
+ * never stands in its way: a failure is logged, nothing more.
+ */
+export async function logInvoicePayStarted(token: string, userAgent: string | null): Promise<void> {
+  const supabase = serviceClient()
+  if (!supabase) return
+  try {
+    const { error } = await supabase.rpc('log_invoice_pay_started', {
+      p_token: token,
+      p_user_agent: userAgent ? userAgent.slice(0, 300) : null,
+    })
+    if (error) throw new Error(error.message)
+  } catch (e) {
+    console.error(`[card] could not note the Pay tap on an invoice: ${e instanceof Error ? e.message : String(e)}`)
+  }
+}
+
 export function missingConfig(): Response {
   return Response.json(
     { error: 'card payments are not set up on this server' },

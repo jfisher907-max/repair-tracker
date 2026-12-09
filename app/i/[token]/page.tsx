@@ -139,6 +139,14 @@ export default function PublicInvoicePage({ params }: { params: Promise<{ token:
   const invoiceRead = !!invoice && invoice !== 'missing' && invoice !== 'unreachable'
   useEffect(() => {
     if (!invoiceRead) return
+    // Fire-and-forget: tells the shop the link was opened (0077), so it can
+    // tell "never opened it" from "opened it and went quiet". Once the
+    // invoice is on screen, never in its way. The shop's own visits, signed
+    // in, are not counted (the database skips them).
+    supabase.rpc('log_invoice_opened', { token }).then(
+      () => {},
+      () => {},
+    )
     supabase.rpc('get_invoice_inspection_token', { token }).then(
       ({ data, error }) => {
         if (!error && typeof data === 'string') setReportToken(data)

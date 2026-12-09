@@ -2,7 +2,7 @@
 
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
-import { use, useCallback, useEffect, useState } from 'react'
+import { use, useCallback, useEffect, useRef, useState } from 'react'
 import DocView, { type DocData } from '@/components/DocView'
 import { useDocumentTitle } from '@/lib/title'
 import { listForJob, toMemo } from '@/lib/recommendations'
@@ -14,6 +14,14 @@ import { buildInvoiceEmail } from '@/lib/invoice-email'
 import { EmailButton, EmailCard } from '@/components/EmailHandoff'
 import { PAYMENT_METHODS, recordPayment, syncJobPayment } from '@/lib/payments'
 import { formatDate } from '@/lib/date'
+import {
+  TONE_COLOR,
+  activityLines,
+  activitySummary,
+  cardPaymentsOn,
+  formatWhen,
+  type InvoiceActivity,
+} from '@/lib/invoice-activity'
 import { centsToInput, formatCents, parseMoney } from '@/lib/money'
 import {
   aircraftSnapshot,
@@ -37,6 +45,10 @@ export default function InvoiceDetailPage({ params }: { params: Promise<{ id: st
   const [invoice, setInvoice] = useState<Invoice | null>(null)
   const [settings, setSettings] = useState<Settings | null>(null)
   const [payments, setPayments] = useState<Payment[]>([])
+  /** What the customer did with the link (0077): opened it, tapped Pay. Null
+   *  when it could not be read (before 0077, or a failed read): the list is
+   *  then left out rather than saying "not opened" on a guess. */
+  const [activity, setActivity] = useState<InvoiceActivity[] | null>(null)
   const [shareMsg, setShareMsg] = useState('')
   /** The customer's email address, for the Email button's To line. */
   const [customerEmail, setCustomerEmail] = useState<string | null>(null)
@@ -66,13 +78,17 @@ export default function InvoiceDetailPage({ params }: { params: Promise<{ id: st
   const [exemptInput, setExemptInput] = useState('')
   const [savingExempt, setSavingExempt] = useState(false)
 
+  /** When the page last read the invoice, so coming back to it does not read
+   *  twice (focus and visibility arrive together). */
+  const lastLoadAt = useRef(0)
+
   const load = useCallback(async () => {
     const { data: inv } = await supabase.from('invoices').select('*').eq('id', id).single()
     const loaded = inv as Invoice | null
     // Every payment on the JOB counts toward this invoice — invoices are
     // whole-job snapshots, so a deposit or a payment on a prior (now void)
     // invoice belongs to this one too (mirrors SQL invoice_paid_cents).
-    const [{ data: s }, paysRes, custRes] = await Promise.all([
+    const [{ data: s }, paysRes, custRes, actRes] = await Promise.all([
       supabase.from('settings').select('*').single(),
       loaded
         ? supabase.from('payments').select('*').eq('job_id', loaded.job_id).order('date')
@@ -80,16 +96,42 @@ export default function InvoiceDetailPage({ params }: { params: Promise<{ id: st
       loaded
         ? supabase.from('customers').select('email').eq('id', loaded.customer_id).maybeSingle()
         : Promise.resolve({ data: null }),
+      supabase.from('invoice_activity').select('invoice_id, kind, user_agent, at').eq('invoice_id', id).order('at'),
     ])
+    lastLoadAt.current = Date.now()
     setInvoice(loaded)
     setSettings(s as Settings)
     setPayments(((paysRes.data as Payment[]) ?? []))
     setCustomerEmail((custRes.data as { email: string | null } | null)?.email ?? null)
+    setActivity(actRes.error ? null : ((actRes.data as InvoiceActivity[]) ?? []))
   }, [id])
 
   useEffect(() => {
     load()
   }, [load])
+
+  // A customer can pay, or open the link, while this page is open: Stripe's
+  // report writes the payment and marks the invoice paid within seconds, with
+  // nobody touching anything. So the page reads itself again when it comes
+  // back into view, and every 30 seconds while it is in view and the invoice
+  // is out with the customer and not yet paid.
+  const outWithCustomer =
+    !!invoice && !!invoice.sent_at && invoice.status !== 'paid' && invoice.status !== 'void'
+  useEffect(() => {
+    const again = () => {
+      if (document.visibilityState !== 'visible') return
+      if (Date.now() - lastLoadAt.current < 2000) return
+      void load()
+    }
+    document.addEventListener('visibilitychange', again)
+    window.addEventListener('focus', again)
+    const timer = outWithCustomer ? setInterval(again, 30_000) : null
+    return () => {
+      document.removeEventListener('visibilitychange', again)
+      window.removeEventListener('focus', again)
+      if (timer) clearInterval(timer)
+    }
+  }, [load, outWithCustomer])
 
   // The same answer the customer's link gets, so the email only says "pay by
   // card there" when the link really offers it.
@@ -380,6 +422,13 @@ export default function InvoiceDetailPage({ params }: { params: Promise<{ id: st
     }
     setTimeout(() => setShareMsg(''), 3000)
   }
+
+  // The customer's side of this invoice (0077): sent, opened, tapped Pay,
+  // paid, each with its time. Shown once there is anything to say.
+  const cardPays = cardPaymentsOn(invoice.id, payments)
+  const linkLines = activity ? activityLines(invoice.sent_at, activity, cardPays) : []
+  const linkSummary = activity ? activitySummary(invoice.status, invoice.sent_at, activity, cardPays) : null
+  const showLink = activity !== null && (!!invoice.sent_at || linkLines.length > 0)
 
   return (
     <div className="space-y-4">
@@ -727,6 +776,34 @@ export default function InvoiceDetailPage({ params }: { params: Promise<{ id: st
             </button>
           </div>
         )}
+        {showLink && linkSummary && (
+          <section className="card space-y-2 !py-3 text-sm" aria-labelledby="customer-link-heading">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <h2 id="customer-link-heading" className="label !mb-0">Customer&apos;s link</h2>
+              <span className="font-semibold" style={{ color: TONE_COLOR[linkSummary.tone] }} role="status">
+                {linkSummary.words}
+              </span>
+            </div>
+            <ul className="space-y-1">
+              {linkLines.map((line, i) => (
+                <li key={`${line.at}-${i}`} className="flex flex-wrap items-baseline justify-between gap-x-3">
+                  <span style={{ color: TONE_COLOR[line.tone] }}>
+                    {line.words}
+                    {line.note && (
+                      <span className="block text-xs" style={{ color: 'var(--text3)' }}>{line.note}</span>
+                    )}
+                  </span>
+                  <span className="flex-none text-xs" style={{ color: 'var(--text3)' }}>{formatWhen(line.at)}</span>
+                </li>
+              ))}
+            </ul>
+            {outWithCustomer && (
+              <p className="text-xs" style={{ color: 'var(--text3)' }}>
+                This page checks again by itself every 30 seconds, so a card payment shows here as it lands.
+              </p>
+            )}
+          </section>
+        )}
         {payments.length > 0 && (
           <div className="text-sm" style={{ color: 'var(--text2)' }}>
             <span>Payments on this job:</span>
@@ -734,7 +811,10 @@ export default function InvoiceDetailPage({ params }: { params: Promise<{ id: st
               {payments.map((p) => (
                 <li key={p.id} className="flex items-center justify-between gap-2">
                   <span>
-                    {formatDate(p.date)}
+                    {/* A card payment through the link is written the moment
+                        Stripe settles it, so its own time is the payment's
+                        time. One entered by hand keeps the date it was given. */}
+                    {p.external_ref ? formatWhen(p.created_at) : formatDate(p.date)}
                     {' · '}
                     {p.quote_id
                       ? 'deposit'

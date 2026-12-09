@@ -7,6 +7,7 @@ import {
   cardPaymentsOffered,
   cardPaymentsOwnerTest,
   isOwnerRequest,
+  logInvoicePayStarted,
   missingConfig,
   publicBaseUrl,
   stripeClient,
@@ -371,6 +372,12 @@ export async function POST(request: Request) {
     // (For the repeat tap the first tap has already closed the earlier ones.)
     const opened = session.id
     if (!notLookedUp) after(() => expireOtherCheckouts(stripe, opened, doc))
+    // The owner sees on the invoice that the customer got as far as Stripe's
+    // page (0077). Not the owner's own rehearsal on test keys.
+    if (doc.kind === 'invoice' && !ownerTest) {
+      const userAgent = request.headers.get('user-agent')
+      after(() => logInvoicePayStarted(token, userAgent))
+    }
     // The session id goes back with the URL (which already carries it) so the
     // page can ask what became of this checkout if the customer returns by the
     // browser's back button, which tells it nothing (lib/checkout-return).

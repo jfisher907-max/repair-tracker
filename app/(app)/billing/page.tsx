@@ -7,6 +7,7 @@ import { supabase } from '@/lib/supabase'
 import { formatCents } from '@/lib/money'
 import { formatDate } from '@/lib/date'
 import { quoteStatusColors, statusChipClass } from '@/lib/billing'
+import { TONE_COLOR, activityChip, type InvoiceActivity } from '@/lib/invoice-activity'
 import { syncJobPayment } from '@/lib/payments'
 import { computeFinances, financeYears, jobsToInvoice, loadFinanceRows, type FinanceRows } from '@/lib/finances'
 import { loadTaxFilings, salesTaxPaid } from '@/lib/sales-tax'
@@ -61,6 +62,9 @@ function BillingInner() {
     tabParam === 'toinvoice' ? 'toinvoice' : tabParam === 'finances' ? 'finances' : 'invoices'
 
   const [invoices, setInvoices] = useState<Invoice[] | null>(null)
+  /** Opens and Pay taps on customer links (0077), by invoice. Null when they
+   *  could not be read: the list then says nothing about them. */
+  const [activity, setActivity] = useState<Map<string, InvoiceActivity[]> | null>(null)
   const [rows, setRows] = useState<FinanceRows | null>(null)
   const [year, setYear] = useState<'all' | number>('all')
   const [error, setError] = useState<string | null>(null)
@@ -73,6 +77,17 @@ function BillingInner() {
       .select('*')
       .order('created_at', { ascending: false })
       .then(({ data }) => setInvoices((data as Invoice[]) ?? []))
+    supabase
+      .from('invoice_activity')
+      .select('invoice_id, kind, user_agent, at')
+      .then(({ data, error }) => {
+        if (error) return
+        const byInvoice = new Map<string, InvoiceActivity[]>()
+        for (const row of (data as InvoiceActivity[]) ?? []) {
+          byInvoice.set(row.invoice_id, [...(byInvoice.get(row.invoice_id) ?? []), row])
+        }
+        setActivity(byInvoice)
+      })
     // The same rows and the same arithmetic as the dashboard — never a
     // second version of the money math.
     loadFinanceRows()
@@ -213,6 +228,13 @@ function BillingInner() {
                     ) : (
                       <span className={statusChipClass(inv.status)}>{inv.status}</span>
                     )}
+                    {/* Whether the customer has opened it or tapped Pay. */}
+                    {(() => {
+                      const chip = activity ? activityChip(inv.status, inv.sent_at, activity.get(inv.id) ?? []) : null
+                      return chip ? (
+                        <div className="mt-0.5 text-xs" style={{ color: TONE_COLOR[chip.tone] }}>{chip.words}</div>
+                      ) : null
+                    })()}
                   </div>
                 </Link>
               </SwipeableRow>

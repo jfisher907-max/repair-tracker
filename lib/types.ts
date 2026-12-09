@@ -443,6 +443,9 @@ export interface Payment {
   method: PaymentMethod
   amount_cents: number
   note: string | null
+  /** Stripe's charge, when the payment came in by card through a link
+   *  (0001); null for one recorded by hand. */
+  external_ref?: string | null
   created_at: string
   updated_at: string
 }
