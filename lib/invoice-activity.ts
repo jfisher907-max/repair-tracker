@@ -15,11 +15,14 @@ import { formatCents } from './money'
 export type ActivityKind = 'opened' | 'pay_started'
 
 /**
- * When opens and Pay taps started being written (0077 applied on live). An
- * invoice sent before then may well have been opened with nothing to show for
- * it, so it is never called "not opened".
+ * When opens and Pay taps started being written: 0077 was applied on live at
+ * about 08:05 UTC on 2026-12-09, and the pages that write to it went live a
+ * few minutes after; this is set just past that, so the error, if any, is on
+ * the side of not saying "not opened". An invoice sent before then may well
+ * have been opened with nothing to show for it, so it is never called "not
+ * opened".
  */
-export const ACTIVITY_RECORDED_SINCE = '2026-12-09T00:00:00Z'
+export const ACTIVITY_RECORDED_SINCE = '2026-12-09T08:20:00Z'
 
 /** Sent before opens were written down: no rows proves nothing. */
 function sentBeforeRecording(sentAt: string | null): boolean {
