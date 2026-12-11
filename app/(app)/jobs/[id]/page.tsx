@@ -59,6 +59,7 @@ import {
   lineOf,
   marksPayload,
   needsPartConditions,
+  odometerSnapshot,
   paperErrorWords,
   READING,
   serviceMarkText,
@@ -1330,6 +1331,9 @@ export default function JobDetailPage({ params }: { params: Promise<{ id: string
           // hours) — frozen with the rest once the invoice is issued (0055).
           service_line: serviceLine,
           aircraft: aircraftSnapshot(vehicle, job),
+          // A car's odometer reading (0078), frozen the same way; null on
+          // aircraft paper or when the job has no reading.
+          odometer_miles: odometerSnapshot(serviceLine, job),
           // AOG / Nights & weekends as marked on the job (0065), frozen the
           // same way. A car's, or an unmarked aircraft's, sends nothing.
           ...marksPayload(serviceLine, job),

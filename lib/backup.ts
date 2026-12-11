@@ -104,7 +104,7 @@ const TABLES: Record<string, string[]> = {
   ],
   invoices: [
     'id', 'invoice_number', 'job_id', 'customer_id', 'issue_date', 'due_date', 'status',
-    'customer_name', 'vehicle_label', 'service_line', 'aircraft', 'job_title', 'work_performed',
+    'customer_name', 'vehicle_label', 'service_line', 'aircraft', 'odometer_miles', 'job_title', 'work_performed',
     'lines', 'labor_hours', 'labor_rate_cents',
     'labor_cents', 'parts_cents', 'tax_rate_bp', 'tax_cents', 'included_tax_cents', 'included_tax_rate_bp',
     'tax_exempt_note',

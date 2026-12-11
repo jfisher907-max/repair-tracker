@@ -209,6 +209,21 @@ export function aircraftSnapshot(
   }
 }
 
+/**
+ * The odometer reading frozen onto a car invoice (invoices.odometer_miles,
+ * 0078), or null: no reading on the job, or aircraft paper — an aircraft's
+ * hours travel in its own block above, and the database refuses a reading on
+ * aircraft paper.
+ */
+export function odometerSnapshot(
+  line: ServiceLine,
+  job: Pick<Job, 'odometer_miles'> | null | undefined,
+): number | null {
+  if (line === 'aviation') return null
+  const miles = job?.odometer_miles
+  return miles == null || Number.isNaN(Number(miles)) ? null : Number(miles)
+}
+
 const hoursFormat = new Intl.NumberFormat('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1 })
 
 /** 1234.5 -> "1,234.5"; 1240 -> "1,240.0". Always one decimal place, as the logbook reads. */

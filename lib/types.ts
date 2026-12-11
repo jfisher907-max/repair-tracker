@@ -387,6 +387,10 @@ export interface Invoice {
    *  row read before 0065. */
   aog?: boolean
   after_hours?: boolean
+  /** The odometer reading (0078), frozen from the job at creation (drafts
+   *  re-freeze); frozen once issued. Car paper only; null = no reading.
+   *  Optional: a row read before 0078. */
+  odometer_miles?: number | null
   public_token: string
   sent_at: string | null
   paid_at: string | null

@@ -1,7 +1,7 @@
 'use client'
 
 import DocBrand from '@/components/DocBrand'
-import { formatCents } from '@/lib/money'
+import { formatCents, formatMiles } from '@/lib/money'
 import { formatDate } from '@/lib/date'
 import { formatTaxRate } from '@/lib/billing'
 import {
@@ -54,6 +54,9 @@ export interface DocData {
   /** Aviation: the aircraft's serial number and, on an invoice, its frozen
    *  airframe hours — printed after the dates. The tail is in vehicleLabel. */
   aircraft?: Partial<AircraftSnapshot> | null
+  /** Car invoice: the odometer reading frozen with it (0078), printed after
+   *  the dates as "Odometer". Null or absent prints nothing. */
+  odometerMiles?: number | null
   /** Aviation: AOG / Nights & weekends (0065), printed as one "Service" item
    *  when either is set. Ignored on car paper. */
   marks?: Partial<ServiceMarks> | null
@@ -101,6 +104,9 @@ export default function DocView({ doc }: { doc: DocData }) {
   /** AS 45.45.190's New / Used / Rebuilt / Reconditioned — car paper only. */
   const partTags = needsPartConditions(doc.serviceLine)
   const aircraftRows = doc.serviceLine === 'aviation' ? aircraftMeta(doc.aircraft) : []
+  /** The car's reading as the customer's inspection report prints it ("56,870 mi"). */
+  const odometer =
+    doc.serviceLine !== 'aviation' && doc.odometerMiles != null ? `${formatMiles(doc.odometerMiles)} mi` : null
   /** "AOG", "Nights & weekends" or both — aircraft paper with a marker only,
    *  so car paper and unmarked aircraft paper render exactly as before 0065. */
   const serviceMark = doc.serviceLine === 'aviation' ? serviceMarkText(doc.marks) : null
@@ -176,6 +182,13 @@ export default function DocView({ doc }: { doc: DocData }) {
               <dd>{r.value}</dd>
             </div>
           ))}
+          {/* Car: the odometer reading frozen with the invoice, in the same grid. */}
+          {odometer && (
+            <div>
+              <dt>Odometer</dt>
+              <dd>{odometer}</dd>
+            </div>
+          )}
           {serviceMark && (
             <div>
               <dt>{SERVICE_MARK_LABEL}</dt>

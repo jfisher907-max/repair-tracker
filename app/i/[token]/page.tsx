@@ -56,6 +56,9 @@ interface PublicInvoice {
    *  aviation. Absent before 0065. */
   aog?: boolean
   after_hours?: boolean
+  /** The car's odometer reading frozen with the invoice (0078); null when
+   *  none was recorded or on aircraft paper. Absent before 0078. */
+  odometer_miles?: number | null
   business: {
     name: string
     phone: string
@@ -266,6 +269,7 @@ export default function PublicInvoicePage({ params }: { params: Promise<{ token:
     business: invoice.business,
     serviceLine: lineOf(invoice),
     aircraft: invoice.aircraft ?? null,
+    odometerMiles: invoice.odometer_miles ?? null,
     marks: marksOf(invoice),
   }
 
