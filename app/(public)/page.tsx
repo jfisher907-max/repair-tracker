@@ -68,13 +68,14 @@ const AUTOMOTIVE_SERVICES: ServiceCard[] = [
   },
 ]
 
-// Repair services for private and business jets transiting Juneau. The
-// owner (2026-09-27): "advertise AOG maintenance services and pre-buys. My
-// response time is quick: less than 12 hours." Still open: which jet types to
-// name. Never name an operator (NetJets, Flexjet, ...) here — it implies an
-// affiliation and uses their marks. Layout (owner, 2026-09-27): AOG
-// Maintenance is the lead card across the full row, with the rest paired two-up
-// under it — keep that pairing even, or a card is left alone in its row.
+// Repair services for private and business jets transiting Juneau, with a
+// reply in under 12 hours (owner, 2026-09-27). Aircraft pre-buys were
+// advertised here until the owner had them taken off (2026-12-16): do not add
+// them back on the aviation side. Never name an operator (NetJets, Flexjet,
+// ...) here — it implies an affiliation and uses their marks. Layout (owner,
+// 2026-09-27): AOG Maintenance is the lead card across the full row. With one
+// card left under it, that one takes the full row too; a half-width card would
+// sit alone beside a gap.
 const AVIATION_SERVICES: ServiceCard[] = [
   {
     title: 'AOG Maintenance',
@@ -83,11 +84,8 @@ const AVIATION_SERVICES: ServiceCard[] = [
   },
   {
     title: 'Troubleshooting & Repair',
+    wide: true,
     body: 'Write-ups from the last leg diagnosed and fixed on the ramp, with a clear record of the work.',
-  },
-  {
-    title: 'Pre-Buy Inspections',
-    body: 'A thorough, independent inspection and records review before you buy, with every finding photographed and written up.',
   },
 ]
 
@@ -143,7 +141,7 @@ const REQUEST_INTRO: Record<ServiceLine, string> = {
   automotive:
     "Tell us about your vehicle and what it needs. We'll get back to you within one business day with an estimate and a plan for getting the vehicle in.",
   aviation:
-    'Tell us about the aircraft and what it needs — a discrepancy or a pre-buy. We’ll reply in under 12 hours with a quote and a plan.',
+    'Tell us about the aircraft and what it needs. We’ll reply in under 12 hours with a quote and a plan.',
 }
 
 // Runs at HTML parse time — before the first paint and before React loads —
