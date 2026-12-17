@@ -25,6 +25,16 @@ export async function clientForRequest(
   return { supabase, user: data.user }
 }
 
+/**
+ * A client with no one signed in: it can do only what a customer's browser can,
+ * which is call the public token functions. For server work that needs no more.
+ */
+export function anonClient(): SupabaseClient {
+  return createClient(url, anon, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  })
+}
+
 export function unauthorized(): Response {
   return Response.json({ error: 'unauthorized' }, { status: 401 })
 }

@@ -1,4 +1,18 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "framework": "nextjs"
+  "framework": "nextjs",
+  "crons": [
+    {
+      "path": "/api/check-in",
+      "schedule": "0 15 * * *"
+    },
+    {
+      "path": "/api/check-in",
+      "schedule": "0 21 * * *"
+    },
+    {
+      "path": "/api/check-in",
+      "schedule": "0 3 * * *"
+    }
+  ]
 }
