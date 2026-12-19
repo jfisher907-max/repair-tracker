@@ -512,6 +512,10 @@ export interface Expense {
   description: string
   amount_cents: number
   storage_path: string | null
+  /** How it was paid, a PaymentMethod key (0079); null = not recorded. */
+  payment_method: string | null
+  /** Free-text note for tax records (0079); null = none. */
+  notes: string | null
   created_at: string
   updated_at: string
 }

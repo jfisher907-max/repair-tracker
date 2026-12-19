@@ -140,10 +140,10 @@ const TABLES: Record<string, string[]> = {
     'last_done_date', 'last_done_miles', 'created_at', 'updated_at',
   ],
   // category becomes a Schedule C line key with EXP-2; external_ref ties a
-  // Stripe fee to its payment (0022).
+  // Stripe fee to its payment (0022); payment_method and notes are 0079.
   expenses: [
     'id', 'date', 'category', 'vendor', 'description', 'amount_cents', 'storage_path',
-    'external_ref', 'created_at', 'updated_at',
+    'payment_method', 'notes', 'external_ref', 'created_at', 'updated_at',
   ],
   business_documents: [
     'id', 'name', 'storage_path', 'mime_type', 'expires_at', 'notes', 'created_at', 'updated_at',

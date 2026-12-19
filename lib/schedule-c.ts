@@ -298,9 +298,10 @@ export function totalsByLine(
 }
 
 /**
- * An expenses write refused, in plain words. The only CHECK on expenses is
- * the line key (0057), so 23514 means the line is not one on the list: a
- * page saved before the migration, or an old label. The amount and the date
+ * An expenses write refused, in plain words. 23514 is a CHECK: the line key
+ * (0057) is the one the page can trip, so it means the line is not one on the
+ * list (a page saved before the migration, or an old label). The page checks
+ * 0079's payment-method and notes-length CHECKs itself before saving. The amount and the date
  * are the only typed values in the payload, and the page checks both before
  * saving; these codes catch whatever still gets past it (22003 out of range
  * and 22P02 not a whole number can only be amount_cents; 22007 and 22008 can
