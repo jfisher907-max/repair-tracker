@@ -26,6 +26,7 @@ import {
   type HangarDateFilter as Filter,
 } from '@/lib/hangar-stats'
 import { buildCSV, buildEmailText, buildReportHTML, downloadText, printHTML, todayStamp } from '@/lib/hangar-report'
+import { buildCustomerEmailText, buildCustomerReportHTML } from '@/lib/hangar-customer-report'
 import HangarDateFilter from '@/components/hangar/HangarDateFilter'
 import HangarSubNav from '@/components/hangar/HangarSubNav'
 
@@ -87,7 +88,7 @@ export default function HangarReportsPage() {
   const [sessions, setSessions] = useState<HangarSession[] | null>(null)
   const [unavail, setUnavail] = useState<HangarUnavail[] | null>(null)
   const [filter, setFilter] = useState<Filter>({ preset: 'all', start: null, end: null })
-  const [copied, setCopied] = useState(false)
+  const [copied, setCopied] = useState<'customer' | 'detailed' | null>(null)
   const [showMoney, setShowMoney] = useState(false)
   const [rates, setRates] = useState<HangarRate[]>([])
   const [rateInput, setRateInput] = useState('')
@@ -167,12 +168,13 @@ export default function HangarReportsPage() {
   const cwMs = completedHangarMs(fSess, 'Wings Hangar')
   const caMs = completedHangarMs(fSess, 'ALNW')
 
-  function copyText() {
+  function copyText(which: 'customer' | 'detailed') {
+    const text = which === 'customer' ? buildCustomerEmailText(s, u, filter) : buildEmailText(s, u, filter)
     navigator.clipboard
-      .writeText(buildEmailText(s, u, filter))
+      .writeText(text)
       .then(() => {
-        setCopied(true)
-        setTimeout(() => setCopied(false), 2000)
+        setCopied(which)
+        setTimeout(() => setCopied(null), 2000)
       })
       .catch(() => alert('Copy failed.'))
   }
@@ -184,9 +186,29 @@ export default function HangarReportsPage() {
 
       <HangarDateFilter filter={filter} onChange={setFilter} presets={['all', 'last_30', 'custom']} />
 
+      {/* What goes to Airlift Northwest: hangar used and unavailable, big and
+          visual (Jake, 2026-12-18). The detailed report below stays for Jake. */}
+      <div className="label mb-1.5">For Airlift Northwest</div>
+      <div className="mb-3 flex flex-wrap gap-2">
+        <button
+          type="button"
+          className="btn btn-sm btn-primary"
+          onClick={() => printHTML(buildCustomerReportHTML(s, u, filter))}
+        >
+          Customer report (PDF)
+        </button>
+        <button type="button" className="btn btn-sm" onClick={() => copyText('customer')}>
+          {copied === 'customer' ? '✓ Copied' : 'Copy summary'}
+        </button>
+      </div>
+
+      <div className="label mb-1.5">Detailed (for you)</div>
       <div className="mb-4 flex flex-wrap gap-2">
-        <button type="button" className="btn btn-sm btn-primary" onClick={copyText}>
-          {copied ? '✓ Copied' : 'Copy text'}
+        <button type="button" className="btn btn-sm" onClick={() => printHTML(buildReportHTML(s, u, filter))}>
+          Detailed PDF
+        </button>
+        <button type="button" className="btn btn-sm" onClick={() => copyText('detailed')}>
+          {copied === 'detailed' ? '✓ Copied' : 'Copy text'}
         </button>
         <button
           type="button"
@@ -201,9 +223,6 @@ export default function HangarReportsPage() {
           onClick={() => downloadText(buildCSV(s, filter), `hangar-sessions-${todayStamp()}.csv`, 'text/csv')}
         >
           CSV
-        </button>
-        <button type="button" className="btn btn-sm" onClick={() => printHTML(buildReportHTML(s, u, filter))}>
-          Print / PDF
         </button>
       </div>
 
