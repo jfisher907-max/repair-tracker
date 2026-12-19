@@ -36,7 +36,9 @@ export function getDateRange(filter: HangarDateFilter): { start: Date | null; en
       return { start: new Date(now.getTime() - 90 * 86400000), end: now }
     case 'custom':
       return {
-        start: filter.start ? new Date(filter.start) : null,
+        // Local midnight, like the end below. A bare 'YYYY-MM-DD' parses as UTC
+        // midnight, which in Juneau is 4 PM the day before.
+        start: filter.start ? new Date(filter.start + 'T00:00:00') : null,
         end: filter.end ? new Date(filter.end + 'T23:59:59') : null,
       }
     default:
