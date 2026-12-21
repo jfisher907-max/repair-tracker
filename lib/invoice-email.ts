@@ -21,7 +21,7 @@ import { BRAND_NAME } from './brand'
 import { formatCents } from './money'
 import { formatDate } from './date'
 import { formatTaxRate } from './billing'
-import { forWhatText, greetingFor, lineText, mailtoHref, qtyText } from './mailto'
+import { forWhatText, greetingFor, lineNameText, lineText, mailtoHref, qtyText } from './mailto'
 import {
   CONDITION_LABEL,
   REPAIR_ACT_NOTICE,
@@ -31,7 +31,7 @@ import {
   type ServiceLine,
   type ServiceMarks,
 } from './service-line'
-import { isNoChargeReason, noChargeLineLabel, type NoChargeReason } from './no-charge'
+import { isNoChargeReason, noChargeLineLabel, noChargePrintedCents, type NoChargeReason } from './no-charge'
 import type { DocLine, InvoiceStatus } from './types'
 
 export interface InvoiceEmailInput {
@@ -57,8 +57,9 @@ export interface InvoiceEmailInput {
   taxRateBp: number
   taxCents: number
   totalCents: number
-  /** No charge (0081): what the invoice takes off to reach $0, and why.
-   *  0 / null on every other invoice. */
+  /** No charge (0081): the invoice's frozen amount (never printed: the email,
+   *  like the paper, takes off the labor only) and why. 0 / null on every
+   *  other invoice. */
   noChargeCents?: number
   noChargeReason?: NoChargeReason | null
   /** Every payment on the job: what the invoice prints as Paid to date. */
@@ -92,7 +93,8 @@ export function buildInvoiceEmail(i: InvoiceEmailInput): InvoiceEmail {
   const paid = i.paidCents
   // No charge (0081): nothing is owed, so nothing is "paid" either.
   const noCharge = isNoChargeReason(i.noChargeReason)
-  const noChargeCents = noCharge ? Math.max(0, i.noChargeCents ?? 0) : 0
+  // As the paper prints it: parts with no prices, the labor taken off.
+  const noChargeCents = noCharge ? noChargePrintedCents(i.laborCents) : 0
   // Settled and balance exactly as the printed invoice decides them (DocView).
   const settled = noCharge || i.paidDate != null || (paid > 0 && paid >= i.totalCents)
   const balance = noCharge ? 0 : Math.max(0, i.totalCents - paid)
@@ -121,17 +123,23 @@ export function buildInvoiceEmail(i: InvoiceEmailInput): InvoiceEmail {
     // only where the paper prints them.
     const tags = needsPartConditions(i.serviceLine)
     out.push('')
-    for (const l of i.lines) out.push(lineText(l, tags && l.condition ? CONDITION_LABEL[l.condition] : null))
+    for (const l of i.lines) {
+      const tag = tags && l.condition ? CONDITION_LABEL[l.condition] : null
+      out.push(noCharge ? lineNameText(l, tag) : lineText(l, tag))
+    }
   }
 
   // The totals, row for row as the invoice prints them (DocView).
   out.push('')
-  if (i.linesCents !== 0) out.push(`Parts: ${formatCents(i.linesCents)}`)
+  if (i.linesCents !== 0 && !noCharge) out.push(`Parts: ${formatCents(i.linesCents)}`)
   if (i.laborCents !== 0) {
     const how = i.laborHours > 0 ? ` (${qtyText(i.laborHours)} hr @ ${formatCents(i.laborRateCents)}/hr)` : ''
     out.push(`Labor${how}: ${formatCents(i.laborCents)}`)
   }
-  if (noChargeCents > 0) out.push(`${noChargeLineLabel(i.noChargeReason)}: -${formatCents(noChargeCents)}`)
+  if (noCharge) {
+    const label = noChargeLineLabel(i.noChargeReason)
+    out.push(noChargeCents > 0 ? `${label}: -${formatCents(noChargeCents)}` : label)
+  }
   if (i.taxRateBp > 0 && !noCharge) out.push(`Sales tax (${formatTaxRate(i.taxRateBp)}): ${formatCents(i.taxCents)}`)
   out.push(`Total: ${total}`)
   if (paid > 0 && paid < i.totalCents) out.push(`Paid to date: -${formatCents(paid)}`)

@@ -43,6 +43,16 @@ export function lineText(
 }
 
 /**
+ * The same line with no price, for a no-charge invoice (lib/no-charge
+ * noChargePrintedCents): "- Brake pads · New" or "- Wiper blade (qty 2)".
+ */
+export function lineNameText(l: { description: string; qty: number }, tag?: string | null): string {
+  const qty = Number(l.qty)
+  const what = tag ? `${l.description} · ${tag}` : l.description
+  return qty === 1 ? `- ${what}` : `- ${what} (qty ${qtyText(qty)})`
+}
+
+/**
  * RFC 6068: percent-encoded UTF-8, CRLF line breaks. The address keeps its @
  * and + literal (both are legal there) so no mail app has to decode it.
  */

@@ -18,7 +18,7 @@ import {
   type ServiceMarks,
 } from '@/lib/service-line'
 import type { AuthorizationEntry, DocLine } from '@/lib/types'
-import { isNoChargeReason, noChargeLineLabel, type NoChargeReason } from '@/lib/no-charge'
+import { isNoChargeReason, noChargeLineLabel, noChargePrintedCents, type NoChargeReason } from '@/lib/no-charge'
 
 export interface DocData {
   docType: 'Quote' | 'Invoice'
@@ -61,9 +61,11 @@ export interface DocData {
   /** Aviation: AOG / Nights & weekends (0065), printed as one "Service" item
    *  when either is set. Ignored on car paper. */
   marks?: Partial<ServiceMarks> | null
-  /** Invoice: a no-charge job's frozen amount and reason (0081). The work
-   *  prints at its normal price, this line takes it to $0, and the card says
-   *  No charge. Absent / null on every other invoice. */
+  /** Invoice: a no-charge job's frozen amount and reason (0081). The parts
+   *  print with no prices and no Parts row, the labor prints as usual, a "No
+   *  charge" line takes the labor off (noChargePrintedCents), and the card says
+   *  No charge. The frozen amount itself never prints. Absent / null on every
+   *  other invoice. */
   noChargeCents?: number | null
   noChargeReason?: NoChargeReason | string | null
 }
@@ -116,7 +118,12 @@ export default function DocView({ doc }: { doc: DocData }) {
   /** "AOG", "Nights & weekends" or both — aircraft paper with a marker only,
    *  so car paper and unmarked aircraft paper render exactly as before 0065. */
   const serviceMark = doc.serviceLine === 'aviation' ? serviceMarkText(doc.marks) : null
-  const showLinePrices = doc.lines.length > 1 || doc.lines.some((l) => Number(l.qty) !== 1)
+  /** A no-charge invoice (0081): nothing is owed, ever, so no balance and no tax. */
+  const noCharge = !isQuote && isNoChargeReason(doc.noChargeReason)
+  /** The owner, 2026-12-21: a free invoice lists the parts "just no prices
+   *  attached to the parts". The No charge line takes off the labor only. */
+  const noChargeCents = noCharge ? noChargePrintedCents(doc.laborCents) : 0
+  const showLinePrices = !noCharge && (doc.lines.length > 1 || doc.lines.some((l) => Number(l.qty) !== 1))
 
   const paid = doc.paidCents ?? 0
   /** Dates inside the due-card sub line wrap as a unit, never mid-date.
@@ -124,9 +131,6 @@ export default function DocView({ doc }: { doc: DocData }) {
    *  literal was flattened to an ordinary space once already, which left
    *  this replacing a space with a space and quietly doing nothing. */
   const nbsp = (s: string) => s.replace(/ /g, String.fromCharCode(160))
-  /** A no-charge invoice (0081): nothing is owed, ever, so no balance and no tax. */
-  const noCharge = !isQuote && isNoChargeReason(doc.noChargeReason)
-  const noChargeCents = noCharge ? Math.max(0, doc.noChargeCents ?? 0) : 0
   const isSettled = !isQuote && (doc.paidDate != null || (paid > 0 && paid >= doc.totalCents))
   const isVoid = doc.status === 'void'
   const balanceCents = Math.max(0, doc.totalCents - paid)
@@ -266,7 +270,8 @@ export default function DocView({ doc }: { doc: DocData }) {
             </div>
           )}
           <div className="doc-totals">
-            {doc.linesCents !== 0 && (
+            {/* A free invoice's parts carry no prices, so no Parts row either. */}
+            {doc.linesCents !== 0 && !noCharge && (
               <div className="doc-trow">
                 <span className="doc-tl">Parts</span>
                 <span className="doc-tv">{formatCents(doc.linesCents)}</span>
@@ -281,10 +286,12 @@ export default function DocView({ doc }: { doc: DocData }) {
                 <span className="doc-tv">{formatCents(doc.laborCents)}</span>
               </div>
             )}
-            {noChargeCents > 0 && (
+            {/* Always on a free invoice, so the reason prints even when there
+                is no labor to take off. */}
+            {noCharge && (
               <div className="doc-trow">
                 <span className="doc-tl">{noChargeLineLabel(doc.noChargeReason as NoChargeReason)}</span>
-                <span className="doc-tv">−{formatCents(noChargeCents)}</span>
+                {noChargeCents > 0 && <span className="doc-tv">−{formatCents(noChargeCents)}</span>}
               </div>
             )}
             {/* Nothing is sold on a no-charge invoice, so it carries no tax line. */}

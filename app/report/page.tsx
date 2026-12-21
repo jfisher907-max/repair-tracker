@@ -9,7 +9,7 @@ import { BRAND_NAME } from '@/lib/brand'
 import { supabase } from '@/lib/supabase'
 import { isLive, type Recommendation } from '@/lib/recommendations'
 import { computeTotals, governingInvoice } from '@/lib/calc'
-import { noChargeLineLabel } from '@/lib/no-charge'
+import { isNoChargeReason, noChargeLineLabel, noChargePrintedCents } from '@/lib/no-charge'
 import { formatTaxRate } from '@/lib/billing'
 import { formatCents, formatMiles } from '@/lib/money'
 import { formatDate } from '@/lib/date'
@@ -522,16 +522,21 @@ function Report() {
               const laborCents = invoice ? invoice.labor_cents : totals.labor_charge_cents
               const laborHours = billedHours({ job, invoice })
               const laborRate = invoice ? invoice.labor_rate_cents : job.labor_rate_cents
-              // No charge (0081): the invoice's frozen amount, or the job's as it stands.
-              const noChargeCents = invoice ? (invoice.no_charge_cents ?? 0) : totals.waived_cents
+              // No charge (0081): the invoice's frozen reason, or the job's as it
+              // stands. Printed as the invoice prints it: parts with no prices,
+              // no Parts row, and the No charge line taking off the labor only.
               const noChargeReason = invoice ? invoice.no_charge_reason : job.no_charge_reason
+              const noCharge = isNoChargeReason(noChargeReason)
+              const noChargeCents = noCharge ? noChargePrintedCents(laborCents) : 0
               // With a parts-charged override in place, per-line receipt prices
               // would expose actual cost vs. markup — so lines print without
               // prices and only the charged totals show. An invoice's frozen
               // lines already made that call when it was issued (an override
               // collapses them to one "Parts & materials" line), so they print
-              // with their prices exactly as the customer received them.
-              const showLinePrices = showPrices && (invoice ? true : job.parts_charged_override_cents == null)
+              // with their prices exactly as the customer received them. A free
+              // job's parts never carry prices (lib/no-charge).
+              const showLinePrices =
+                showPrices && !noCharge && (invoice ? true : job.parts_charged_override_cents == null)
               const invoiceLines = invoice?.lines ?? []
               // Each job by its own paper: the invoice's when invoiced, else its vehicle's.
               const jobLine = invoice ? lineOf(invoice) : lineOf(vehicle)
@@ -635,10 +640,12 @@ function Report() {
 
                   {showPrices && (
                     <div className="doc-totals-solo" style={{ marginTop: 10 }}>
-                      <div className="doc-trow">
-                        <span className="doc-tl">Parts</span>
-                        <span className="doc-tv">{formatCents(partsCents)}</span>
-                      </div>
+                      {!noCharge && (
+                        <div className="doc-trow">
+                          <span className="doc-tl">Parts</span>
+                          <span className="doc-tv">{formatCents(partsCents)}</span>
+                        </div>
+                      )}
                       <div className="doc-trow">
                         <span className="doc-tl">
                           Labor
@@ -648,10 +655,10 @@ function Report() {
                         </span>
                         <span className="doc-tv">{formatCents(laborCents)}</span>
                       </div>
-                      {noChargeCents > 0 && (
+                      {noCharge && (
                         <div className="doc-trow">
                           <span className="doc-tl">{noChargeLineLabel(noChargeReason)}</span>
-                          <span className="doc-tv">−{formatCents(noChargeCents)}</span>
+                          {noChargeCents > 0 && <span className="doc-tv">−{formatCents(noChargeCents)}</span>}
                         </div>
                       )}
                       {invoice && invoice.tax_cents > 0 && (

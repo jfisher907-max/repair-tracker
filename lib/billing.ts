@@ -156,8 +156,9 @@ export function buildInvoiceSnapshot(
       }))
     parts = lines.reduce((s, l) => s + l.line_total_cents, 0)
   }
-  // A no-charge job (0081): the work prints at its normal price, then one
-  // "No charge" amount takes it to $0. Nothing is sold, so no sales tax: the
+  // A no-charge job (0081): the snapshot keeps the work at its normal price,
+  // then one "No charge" amount takes it to $0 (the paper lists the parts
+  // with no prices and takes off the labor only: lib/no-charge). Nothing is sold, so no sales tax: the
   // tax line, the total and the 0047 trigger's included tax all read 0. A job
   // whose work comes to $0 or less already has nothing to forgive.
   const reason = isNoChargeReason(job.no_charge_reason) ? job.no_charge_reason : null

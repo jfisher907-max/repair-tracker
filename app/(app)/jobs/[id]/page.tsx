@@ -2575,8 +2575,8 @@ export default function JobDetailPage({ params }: { params: Promise<{ id: string
           <div className="panel-in space-y-2 rounded-lg p-3" style={{ background: 'var(--bg2)' }}>
             <p className="text-sm font-semibold">{noCharge ? 'No charge' : 'Do this job for free'}</p>
             <p className="text-xs" style={{ color: 'var(--text3)' }}>
-              The customer pays nothing. Labor and parts stay at their normal prices, the invoice
-              lists them and a No charge line takes it to $0 with no sales tax. What the parts cost
+              The customer pays nothing. The invoice lists the parts with no prices, shows the
+              labor, and a No charge line takes it to $0 with no sales tax. What the parts cost
               you is this job&apos;s loss, and it shows in profit. Everything on the job is free,
               including anything added later: paid extra work goes on its own job.
             </p>
