@@ -1,4 +1,5 @@
 import Anthropic from '@anthropic-ai/sdk'
+import { isKeyRefused, KEY_REFUSED_TEXT } from '@/lib/ai-key'
 import { clientForRequest, unauthorized } from '@/lib/server'
 
 // Reading a supplier quote (an O'Reilly Pro cart/quote screenshot or its
@@ -162,7 +163,8 @@ export async function POST(request: Request) {
     const textBlock = response.content.find((b) => b.type === 'text')
     if (!textBlock || textBlock.type !== 'text') throw new Error('no text in response')
     return Response.json(validate(JSON.parse(textBlock.text)))
-  } catch {
-    return Response.json({ error: 'could not read the quote' }, { status: 422 })
+  } catch (e) {
+    // QuoteForm shows this text as is: an expired key says so (2026-12-21).
+    return Response.json({ error: isKeyRefused(e) ? KEY_REFUSED_TEXT : 'could not read the quote' }, { status: 422 })
   }
 }

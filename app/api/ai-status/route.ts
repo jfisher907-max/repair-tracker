@@ -1,4 +1,5 @@
 import Anthropic from '@anthropic-ai/sdk'
+import { isKeyRefused, KEY_REFUSED_TEXT } from '@/lib/ai-key'
 import { clientForRequest, unauthorized } from '@/lib/server'
 
 /** GET: is receipt AI configured on the server? (The key itself never leaves the server.) */
@@ -26,6 +27,9 @@ export async function POST(request: Request) {
     const text = response.content.find((b) => b.type === 'text')
     return Response.json({ ok: true, model: response.model, reply: text?.type === 'text' ? text.text : '' })
   } catch (e) {
-    return Response.json({ ok: false, error: e instanceof Error ? e.message : String(e) })
+    return Response.json({
+      ok: false,
+      error: isKeyRefused(e) ? KEY_REFUSED_TEXT : e instanceof Error ? e.message : String(e),
+    })
   }
 }

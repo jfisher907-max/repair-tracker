@@ -29,6 +29,7 @@ import { prepareUpload } from '@/lib/upload'
 import { centsToInput, formatCents, parseMoney } from '@/lib/money'
 import { formatDate } from '@/lib/date'
 import type { Expense } from '@/lib/types'
+import { KEY_REFUSED, KEY_REFUSED_TEXT } from '@/lib/ai-key'
 import { useHashAction } from '@/lib/use-hash-action'
 
 function todayIso(): string {
@@ -117,10 +118,13 @@ export default function ExpensesPage() {
         body: JSON.stringify({ storagePath: path }),
       })
       if (!res.ok) {
+        const body = await res.json().catch(() => ({}))
         setScanNote(
           res.status === 501
             ? 'Photo attached — AI reading isn’t set up, type the details in.'
-            : 'Photo attached — couldn’t read it automatically, type the details in.',
+            : body.error === KEY_REFUSED
+              ? `Photo attached. ${KEY_REFUSED_TEXT} For now, type the details in.`
+              : 'Photo attached — couldn’t read it automatically, type the details in.',
         )
       } else {
         const d = await res.json()

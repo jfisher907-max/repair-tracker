@@ -194,6 +194,9 @@ export interface Settings {
   resale_card_prompt?: 'asked' | 'hidden' | null
   /** When he answered it. */
   resale_card_prompt_at?: string | null
+  /** When the app's Anthropic API key runs out (0080, lib/ai-key); null = not
+   *  recorded, or a key made with "Never". Optional: a row read before 0080. */
+  ai_key_expires_at?: string | null
   created_at: string
   updated_at: string
 }

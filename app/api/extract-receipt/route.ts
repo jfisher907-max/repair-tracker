@@ -1,5 +1,6 @@
 import Anthropic from '@anthropic-ai/sdk'
 import { clientForRequest, unauthorized } from '@/lib/server'
+import { isKeyRefused, KEY_REFUSED } from '@/lib/ai-key'
 import type { ExtractionResult } from '@/lib/types'
 
 // Receipt reading is deliberately a small/cheap-model job (per the project
@@ -194,6 +195,7 @@ export async function POST(request: Request) {
   } catch (e) {
     const reason = e instanceof Error ? e.message : String(e)
     await markFailed(reason)
-    return Response.json({ error: 'extraction failed' }, { status: 422 })
+    // An expired key is not a hard-to-read receipt: say which it is (2026-12-21).
+    return Response.json({ error: isKeyRefused(e) ? KEY_REFUSED : 'extraction failed' }, { status: 422 })
   }
 }

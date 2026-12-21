@@ -86,6 +86,7 @@ export default function DashboardView({
   taxFilings,
   taxBasis = null,
   resaleCardPrompt,
+  aiKeyExpiresAt,
   now: nowProp,
   view = 'today',
   requests,
@@ -120,6 +121,8 @@ export default function DashboardView({
   taxBasis?: TaxBasis | null
   /** settings.resale_card_prompt (0056): null = not answered yet; undefined = not read, or the column isn't there. */
   resaleCardPrompt?: Settings['resale_card_prompt']
+  /** settings.ai_key_expires_at (0080): when the Anthropic key runs out. */
+  aiKeyExpiresAt?: string | null
   now?: Date
 }) {
   const [year, setYear] = useState<'all' | number>('all')
@@ -356,6 +359,7 @@ export default function DashboardView({
         followUps={followUps}
         taxes={taxes}
         resaleCard={resaleCard}
+        aiKeyExpiresAt={aiKeyExpiresAt}
         now={now}
         listed={LISTED_ON_TODAY}
       />

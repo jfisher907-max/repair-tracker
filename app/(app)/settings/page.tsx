@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { getAccessToken, supabase } from '@/lib/supabase'
+import AiKeyExpiry from '@/components/AiKeyExpiry'
 import BusinessDocuments from '@/components/BusinessDocuments'
 import { BRAND_SLUG } from '@/lib/brand'
 import { DEFAULT_TIERS, type MarkupTier } from '@/lib/markup'
@@ -49,6 +50,9 @@ export default function SettingsPage() {
   const [aiConfigured, setAiConfigured] = useState<boolean | null>(null)
   const [aiTest, setAiTest] = useState<string | null>(null)
   const [testing, setTesting] = useState(false)
+  /** The key's recorded expiry (0080). 'loading' until the settings row is in;
+   *  undefined when the row has no such column yet. */
+  const [aiKeyExpires, setAiKeyExpires] = useState<string | null | undefined | 'loading'>('loading')
   // null while checking; 'error' when the check itself could not be made.
   const [alerts, setAlerts] = useState<OwnerAlertStatus | 'error' | null>(null)
   const [alertTest, setAlertTest] = useState<AlertTestResult | null>(null)
@@ -105,6 +109,8 @@ export default function SettingsPage() {
         }
         setQuotePricing((data.quote_pricing as QuotePricing) ?? 'walkin')
         setQuotePct(String(data.quote_markup_pct ?? 0))
+        // `*` returns the column only once 0080 is in: absent stays undefined.
+        setAiKeyExpires('ai_key_expires_at' in data ? (data.ai_key_expires_at ?? null) : undefined)
       })
     getAccessToken().then(async (token) => {
       try {
@@ -358,7 +364,7 @@ export default function SettingsPage() {
         </div>
       </div>
 
-      <div className="card space-y-2">
+      <div className="card space-y-2" id="ai-key">
         <div className="label">Receipt AI</div>
         <p className="text-sm" style={{ color: 'var(--text2)' }}>
           {aiConfigured == null
@@ -379,6 +385,8 @@ export default function SettingsPage() {
             )}
           </div>
         )}
+        {/* Mounted once the row is in, so the field starts from the saved date. */}
+        {aiConfigured && aiKeyExpires !== 'loading' && <AiKeyExpiry initial={aiKeyExpires} />}
       </div>
 
       {/* The real alert only fires when a stranger submits the public form, and

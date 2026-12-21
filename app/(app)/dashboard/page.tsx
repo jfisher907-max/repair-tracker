@@ -63,6 +63,8 @@ function DashboardInner() {
   const [taxBasis, setTaxBasis] = useState<TaxBasis | null>(null)
   /** The resale-card answer (TAX-3, 0056); undefined = the row or its column isn't there. */
   const [resaleCardPrompt, setResaleCardPrompt] = useState<Settings['resale_card_prompt']>(undefined)
+  /** When the Anthropic key runs out (0080); undefined before 0080 or on a failed read: no door. */
+  const [aiKeyExpiresAt, setAiKeyExpiresAt] = useState<string | null | undefined>(undefined)
 
   useEffect(() => {
     loadFinanceRows()
@@ -101,6 +103,7 @@ function DashboardInner() {
         setTaxBasis(b === 'cash' || b === 'accrual' ? b : null)
         // Undefined before 0056 or on a failed read: its door stays away.
         setResaleCardPrompt(data?.resale_card_prompt)
+        setAiKeyExpiresAt(data?.ai_key_expires_at)
       })
     // A failed read is not "nothing filed": the ledger says it could not read
     // them, and the Taxes door shows (it errs toward reminding).
@@ -247,6 +250,7 @@ function DashboardInner() {
       taxFilings={taxFilings}
       taxBasis={taxBasis}
       resaleCardPrompt={resaleCardPrompt}
+      aiKeyExpiresAt={aiKeyExpiresAt}
       view={view}
       requests={requests}
       openInvoices={openInvoices}

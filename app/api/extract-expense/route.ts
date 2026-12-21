@@ -1,4 +1,5 @@
 import Anthropic from '@anthropic-ai/sdk'
+import { isKeyRefused, KEY_REFUSED } from '@/lib/ai-key'
 import { clientForRequest, unauthorized } from '@/lib/server'
 import { EXPENSE_LINES, EXPENSE_LINE_KEYS, isExpenseLine } from '@/lib/schedule-c'
 
@@ -102,7 +103,7 @@ export async function POST(request: Request) {
     })
   } catch (e) {
     return Response.json(
-      { error: e instanceof Error ? e.message : 'extraction failed' },
+      { error: isKeyRefused(e) ? KEY_REFUSED : e instanceof Error ? e.message : 'extraction failed' },
       { status: 422 },
     )
   }

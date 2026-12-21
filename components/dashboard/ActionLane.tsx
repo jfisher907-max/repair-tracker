@@ -3,6 +3,7 @@
 import Link from 'next/link'
 import type { CSSProperties, ReactNode } from 'react'
 import { docState, type BusinessDocument } from '@/components/BusinessDocuments'
+import { aiKeyState, shortAiKeyDate } from '@/lib/ai-key'
 import { coreState, watchCore, RETURN_WINDOW_DAYS, type CoreOut } from '@/lib/cores'
 import type { Finances } from '@/lib/finances'
 import { taxToPlanFor, type TaxReminder } from '@/lib/sales-tax'
@@ -66,6 +67,7 @@ export default function ActionLane({
   followUps,
   taxes = null,
   resaleCard = false,
+  aiKeyExpiresAt = null,
   now = new Date(),
   listed = [],
 }: {
@@ -96,6 +98,8 @@ export default function ActionLane({
   taxes?: TaxReminder | null
   /** The one-time resale-card reminder is waiting for an answer (lib/sales-tax resalePromptDue). */
   resaleCard?: boolean
+  /** When the Anthropic key runs out (settings.ai_key_expires_at, 0080). */
+  aiKeyExpiresAt?: string | null
   now?: Date
 }) {
   // Cores: what is out of the shop and not yet back as a credit.
@@ -344,6 +348,22 @@ export default function ActionLane({
         .map((d) => `${d.name} ${docState(d) === 'expired' ? 'expired' : 'expires soon'}`)
         .join(' · '),
       edge: expired.length > 0 ? 'stop' : 'wait',
+    })
+  }
+  // The Anthropic key (0080, owner 2026-12-21): it ran out on Dec 14 and the
+  // app said nothing until a receipt scan failed a week later. Amber inside
+  // AI_KEY_WARN_DAYS, the same red as an expired license once it has run out.
+  const keyState = aiKeyState(aiKeyExpiresAt, now)
+  if (aiKeyExpiresAt && keyState !== 'ok') {
+    doors.push({
+      href: '/settings#ai-key',
+      n: 1,
+      label: 'AI key',
+      title: 'AI key',
+      // Short on purpose: a half-width door on the phone cuts anything longer.
+      // The Settings card it opens says what to do.
+      sub: `${keyState === 'expired' ? 'expired' : 'expires'} ${shortAiKeyDate(aiKeyExpiresAt)}`,
+      edge: keyState === 'expired' ? 'stop' : 'wait',
     })
   }
   // AOG (0071) goes to the FRONT, unlike every other conditional door above,

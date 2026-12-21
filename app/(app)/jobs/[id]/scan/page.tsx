@@ -22,6 +22,7 @@ import {
 } from '@/lib/receipt-match'
 import { coreCountWords, coresLeftOut, coresLeftOutNote } from '@/lib/receipt-balance'
 import type { ExtractionResult } from '@/lib/types'
+import { KEY_REFUSED, KEY_REFUSED_TEXT } from '@/lib/ai-key'
 
 /* Where a receipt row goes on Save (COST_ONLY / BILLED / UNSET, or an awaiting
    approved line's id) is defined with the pairing rules in lib/receipt-match. */
@@ -432,7 +433,9 @@ export default function ScanReceiptPage({
       if (!res.ok) {
         const body = await res.json().catch(() => ({}))
         setNotice(
-          `Couldn’t read the receipt automatically (${body.error ?? res.status}) — enter the lines by hand. The file is saved.`,
+          body.error === KEY_REFUSED
+            ? `${KEY_REFUSED_TEXT} For now, enter the lines by hand. The file is saved.`
+            : `Couldn’t read the receipt automatically (${body.error ?? res.status}) — enter the lines by hand. The file is saved.`,
         )
         setPhase('review')
         return
