@@ -31,6 +31,7 @@ import {
   type ServiceLine,
   type ServiceMarks,
 } from './service-line'
+import { isNoChargeReason, noChargeLineLabel, type NoChargeReason } from './no-charge'
 import type { DocLine, InvoiceStatus } from './types'
 
 export interface InvoiceEmailInput {
@@ -56,6 +57,10 @@ export interface InvoiceEmailInput {
   taxRateBp: number
   taxCents: number
   totalCents: number
+  /** No charge (0081): what the invoice takes off to reach $0, and why.
+   *  0 / null on every other invoice. */
+  noChargeCents?: number
+  noChargeReason?: NoChargeReason | null
   /** Every payment on the job: what the invoice prints as Paid to date. */
   paidCents: number
   /** The day it was settled, or null. */
@@ -85,14 +90,19 @@ export function buildInvoiceEmail(i: InvoiceEmailInput): InvoiceEmail {
   const title = i.title.trim()
   const total = formatCents(i.totalCents)
   const paid = i.paidCents
+  // No charge (0081): nothing is owed, so nothing is "paid" either.
+  const noCharge = isNoChargeReason(i.noChargeReason)
+  const noChargeCents = noCharge ? Math.max(0, i.noChargeCents ?? 0) : 0
   // Settled and balance exactly as the printed invoice decides them (DocView).
-  const settled = i.paidDate != null || (paid > 0 && paid >= i.totalCents)
-  const balance = Math.max(0, i.totalCents - paid)
+  const settled = noCharge || i.paidDate != null || (paid > 0 && paid >= i.totalCents)
+  const balance = noCharge ? 0 : Math.max(0, i.totalCents - paid)
 
   const forWhat = forWhatText(i.vehicleLabel, i.serviceLine)
-  const opening = settled
-    ? `Here's a copy of your invoice from ${business}${forWhat}. It's paid in full. Thank you!`
-    : `Here's your invoice from ${business}${forWhat}.`
+  const opening = noCharge
+    ? `Here's a record of the work ${business} did${forWhat}. There's no charge for it.`
+    : settled
+      ? `Here's a copy of your invoice from ${business}${forWhat}. It's paid in full. Thank you!`
+      : `Here's your invoice from ${business}${forWhat}.`
 
   const out: string[] = [greetingFor(i.customerName, i.serviceLine), '', opening, '']
 
@@ -121,10 +131,13 @@ export function buildInvoiceEmail(i: InvoiceEmailInput): InvoiceEmail {
     const how = i.laborHours > 0 ? ` (${qtyText(i.laborHours)} hr @ ${formatCents(i.laborRateCents)}/hr)` : ''
     out.push(`Labor${how}: ${formatCents(i.laborCents)}`)
   }
-  if (i.taxRateBp > 0) out.push(`Sales tax (${formatTaxRate(i.taxRateBp)}): ${formatCents(i.taxCents)}`)
+  if (noChargeCents > 0) out.push(`${noChargeLineLabel(i.noChargeReason)}: -${formatCents(noChargeCents)}`)
+  if (i.taxRateBp > 0 && !noCharge) out.push(`Sales tax (${formatTaxRate(i.taxRateBp)}): ${formatCents(i.taxCents)}`)
   out.push(`Total: ${total}`)
   if (paid > 0 && paid < i.totalCents) out.push(`Paid to date: -${formatCents(paid)}`)
-  if (settled) {
+  if (noCharge) {
+    out.push('No charge - nothing to pay')
+  } else if (settled) {
     out.push(`Paid in full${i.paidDate ? `, received ${formatDate(i.paidDate)}` : ''}`)
   } else {
     out.push(`Balance due: ${formatCents(balance)}${i.dueDate ? ` by ${formatDate(i.dueDate)}` : ''}`)
@@ -157,7 +170,7 @@ export function buildInvoiceEmail(i: InvoiceEmailInput): InvoiceEmail {
   const body = out.join('\n')
   const subject =
     `Invoice ${i.invoiceNumber} from ${business}${title ? `: ${title}` : ''} - ${total}` +
-    (settled ? ', paid in full' : '')
+    (noCharge ? ', no charge' : settled ? ', paid in full' : '')
   const to = i.customerEmail?.trim() ?? ''
 
   return { to, subject, body, href: mailtoHref(to, subject, body) }

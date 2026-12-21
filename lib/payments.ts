@@ -104,17 +104,22 @@ export async function syncJobPayment(
   jobId: string,
   opts: { allowEmpty?: boolean } = {},
 ): Promise<void> {
-  const [paymentsRes, totalsRes, invoicesRes] = await Promise.all([
+  const [paymentsRes, totalsRes, invoicesRes, jobRes] = await Promise.all([
     supabase.from('payments').select('amount_cents, invoice_id, date').eq('job_id', jobId),
     supabase.from('job_totals').select('total_charged_cents').eq('job_id', jobId).single(),
     supabase.from('invoices').select('id, total_cents, status, sent_at').eq('job_id', jobId),
+    supabase.from('jobs').select('no_charge_reason').eq('id', jobId).single(),
   ])
   if (paymentsRes.error) throw paymentsRes.error
   if (totalsRes.error) throw totalsRes.error
   if (invoicesRes.error) throw invoicesRes.error
+  if (jobRes.error) throw jobRes.error
+  /** A no-charge job (0081) is settled at $0 whatever the ledger says. */
+  const noCharge = jobRes.data?.no_charge_reason != null
 
   const payments = paymentsRes.data ?? []
-  if (payments.length === 0 && !opts.allowEmpty) return
+  // A no-charge job is never a pre-ledger job: its empty ledger is meaningful.
+  if (payments.length === 0 && !opts.allowEmpty && !noCharge) return
 
   const invoices = invoicesRes.data ?? []
   const paid = payments.reduce((s, p) => s + p.amount_cents, 0)
@@ -127,7 +132,9 @@ export async function syncJobPayment(
     .reduce((s, i) => Math.max(s, i.total_cents), 0)
   const target = Math.max(totalsRes.data?.total_charged_cents ?? 0, invoicedTotal)
 
-  const status = paid <= 0 ? 'unpaid' : paid >= target && target > 0 ? 'paid' : 'partial'
+  // No charge: settled, so it is never owed or "to invoice" (0081). Any money
+  // taken on it anyway reads as over-collected, to give back or call a tip.
+  const status = noCharge ? 'paid' : paid <= 0 ? 'unpaid' : paid >= target && target > 0 ? 'paid' : 'partial'
   const { error: jobErr } = await supabase
     .from('jobs')
     .update({ payment_status: status, amount_paid_cents: paid > 0 ? paid : null })
@@ -140,12 +147,17 @@ export async function syncJobPayment(
   const lastDate = payments.map((p) => p.date).sort().pop()
   for (const inv of invoices) {
     if (inv.status === 'void') continue
-    const covered = invPaid >= inv.total_cents && inv.total_cents > 0
+    // A no-charge job's $0 invoice is settled the moment it goes out (0081):
+    // nothing is owed on it, so it must never sit "sent" and turn overdue.
+    const freeAndSent = noCharge && inv.total_cents === 0 && !!inv.sent_at
+    const covered = (invPaid >= inv.total_cents && inv.total_cents > 0) || freeAndSent
     if (covered && inv.status !== 'paid') {
-      const { error } = await supabase
-        .from('invoices')
-        .update({ status: 'paid', paid_at: lastDate ? `${lastDate}T00:00:00Z` : new Date().toISOString() })
-        .eq('id', inv.id)
+      const paidAt = freeAndSent
+        ? inv.sent_at!
+        : lastDate
+          ? `${lastDate}T00:00:00Z`
+          : new Date().toISOString()
+      const { error } = await supabase.from('invoices').update({ status: 'paid', paid_at: paidAt }).eq('id', inv.id)
       if (error) throw error
     } else if (!covered && inv.status === 'paid') {
       // Mirror SQL refresh_job_payment_cache: a never-sent invoice reverts to

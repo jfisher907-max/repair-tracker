@@ -18,6 +18,7 @@ import {
   type ServiceMarks,
 } from '@/lib/service-line'
 import type { AuthorizationEntry, DocLine } from '@/lib/types'
+import { isNoChargeReason, noChargeLineLabel, type NoChargeReason } from '@/lib/no-charge'
 
 export interface DocData {
   docType: 'Quote' | 'Invoice'
@@ -60,6 +61,11 @@ export interface DocData {
   /** Aviation: AOG / Nights & weekends (0065), printed as one "Service" item
    *  when either is set. Ignored on car paper. */
   marks?: Partial<ServiceMarks> | null
+  /** Invoice: a no-charge job's frozen amount and reason (0081). The work
+   *  prints at its normal price, this line takes it to $0, and the card says
+   *  No charge. Absent / null on every other invoice. */
+  noChargeCents?: number | null
+  noChargeReason?: NoChargeReason | string | null
 }
 
 const METHOD_LABEL: Record<string, string> = {
@@ -118,6 +124,9 @@ export default function DocView({ doc }: { doc: DocData }) {
    *  literal was flattened to an ordinary space once already, which left
    *  this replacing a space with a space and quietly doing nothing. */
   const nbsp = (s: string) => s.replace(/ /g, String.fromCharCode(160))
+  /** A no-charge invoice (0081): nothing is owed, ever, so no balance and no tax. */
+  const noCharge = !isQuote && isNoChargeReason(doc.noChargeReason)
+  const noChargeCents = noCharge ? Math.max(0, doc.noChargeCents ?? 0) : 0
   const isSettled = !isQuote && (doc.paidDate != null || (paid > 0 && paid >= doc.totalCents))
   const isVoid = doc.status === 'void'
   const balanceCents = Math.max(0, doc.totalCents - paid)
@@ -127,7 +136,9 @@ export default function DocView({ doc }: { doc: DocData }) {
   // customer owes (invoice), what the work will run (quote), or PAID.
   const card = isVoid
     ? null
-    : isQuote
+    : noCharge
+      ? { settled: true, label: 'No charge', sub: 'nothing to pay', amount: 0 }
+      : isQuote
       ? {
           settled: false,
           label: paper.quotedTotal,
@@ -150,7 +161,14 @@ export default function DocView({ doc }: { doc: DocData }) {
 
   return (
     <div className="doc-root">
-      <DocBrand business={doc.business} docType={docLabel} docRef={doc.number} badge={doc.status} />
+      <DocBrand
+        business={doc.business}
+        docType={docLabel}
+        docRef={doc.number}
+        // A sent no-charge invoice is settled at $0 (status paid): "paid" would
+        // say money came in.
+        badge={noCharge && (doc.status === 'sent' || doc.status === 'paid') ? 'no charge' : doc.status}
+      />
 
       <div className="doc-body">
         <dl className="doc-meta">
@@ -168,7 +186,8 @@ export default function DocView({ doc }: { doc: DocData }) {
             <dt>{isQuote ? paper.quoteDate : 'Issue date'}</dt>
             <dd>{formatDate(doc.date)}</dd>
           </div>
-          {doc.secondaryDate && (
+          {/* Nothing falls due on a no-charge invoice (0081). */}
+          {doc.secondaryDate && !noCharge && (
             <div>
               <dt>{isQuote ? 'Valid until' : 'Due date'}</dt>
               <dd>{formatDate(doc.secondaryDate)}</dd>
@@ -262,7 +281,14 @@ export default function DocView({ doc }: { doc: DocData }) {
                 <span className="doc-tv">{formatCents(doc.laborCents)}</span>
               </div>
             )}
-            {doc.taxRateBp > 0 && (
+            {noChargeCents > 0 && (
+              <div className="doc-trow">
+                <span className="doc-tl">{noChargeLineLabel(doc.noChargeReason as NoChargeReason)}</span>
+                <span className="doc-tv">−{formatCents(noChargeCents)}</span>
+              </div>
+            )}
+            {/* Nothing is sold on a no-charge invoice, so it carries no tax line. */}
+            {doc.taxRateBp > 0 && !noCharge && (
               <div className="doc-trow">
                 <span className="doc-tl">Sales tax ({formatTaxRate(doc.taxRateBp)})</span>
                 <span className="doc-tv">{formatCents(doc.taxCents)}</span>
@@ -354,7 +380,8 @@ export default function DocView({ doc }: { doc: DocData }) {
                   invoice, car or aircraft, but not a void one: nobody is being
                   thanked for a bill that was cancelled. */}
               {!isVoid && <p className="doc-thanks">Thank you for trusting us with your business.</p>}
-              {doc.paymentInstructions && (
+              {/* Nothing to pay on a no-charge invoice (0081), so no "how to pay". */}
+              {doc.paymentInstructions && !noCharge && (
                 <p>
                   <b>Payment:</b> {doc.paymentInstructions}
                 </p>

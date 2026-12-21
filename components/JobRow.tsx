@@ -3,6 +3,7 @@
 import Link from 'next/link'
 import type { JobWithContext } from '@/lib/data'
 import { isBookedJob } from '@/lib/finances'
+import { isNoChargeJob } from '@/lib/no-charge'
 import { formatCents } from '@/lib/money'
 import { formatDateShort } from '@/lib/date'
 import { lineOf, serviceMarkText } from '@/lib/service-line'
@@ -75,6 +76,9 @@ export default function JobRow({ item }: { item: JobWithContext }) {
           ) : (
             <span className="chip chip-open">in progress</span>
           )
+        ) : isNoChargeJob(job) ? (
+          // Settled at $0 (0081): "paid" would say money came in.
+          <span className="chip chip-paid">no charge</span>
         ) : (
           <span className={`chip chip-${job.payment_status}`}>{job.payment_status}</span>
         )}

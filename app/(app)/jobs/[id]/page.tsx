@@ -18,6 +18,16 @@ import { centsToInput, formatCents, formatMiles, parseMoney } from '@/lib/money'
 import { PAYMENT_METHODS, deletePayment, deleteTip, recordPayment, recordTip, syncJobPayment } from '@/lib/payments'
 import { formatDate, todayLocalIso } from '@/lib/date'
 import { dbErrorWords } from '@/lib/sales-tax'
+import { refreshDraftInvoice } from '@/lib/invoice-refresh'
+import {
+  NO_CHARGE_REASONS,
+  NO_CHARGE_REASON_HINT,
+  NO_CHARGE_REASON_LABEL,
+  invoiceChipStatus,
+  invoiceStatusText,
+  isNoChargeJob,
+  type NoChargeReason,
+} from '@/lib/no-charge'
 import { saveJobAsTemplate } from '@/lib/templates'
 import {
   coreDepositTotalCents,
@@ -231,6 +241,12 @@ export default function JobDetailPage({ params }: { params: Promise<{ id: string
   const [laborRateInput, setLaborRateInput] = useState('')
   const [editingOverride, setEditingOverride] = useState(false)
   const [overrideInput, setOverrideInput] = useState('')
+  /** The No-charge panel (0081) is open, and what it holds. */
+  const [ncOpen, setNcOpen] = useState(false)
+  const [ncReason, setNcReason] = useState<NoChargeReason>('courtesy')
+  const [ncNote, setNcNote] = useState('')
+  const [ncBusy, setNcBusy] = useState(false)
+  const [ncMsg, setNcMsg] = useState<{ text: string; ok: boolean } | null>(null)
   const [linkedQuotes, setLinkedQuotes] = useState<(Quote & { total_cents: number | null })[]>([])
   /** The stage control is writing. */
   const [stageBusy, setStageBusy] = useState(false)
@@ -451,7 +467,7 @@ export default function JobDetailPage({ params }: { params: Promise<{ id: string
   /** Marked paid in full before payment tracking, nothing in the ledger (J001):
    *  the bill was paid, but there is no date or method on record, and the
    *  record-payment form below never shows on a paid job. */
-  const legacyUnrecorded = payments.length === 0 && job.payment_status === 'paid'
+  const legacyUnrecorded = payments.length === 0 && job.payment_status === 'paid' && !isNoChargeJob(job)
   /** What such a customer paid: the whole bill — the governing invoice or the
    *  job's charge, whichever is larger (the target syncJobPayment settles
    *  against) — or more, if more was noted at the time. */
@@ -501,6 +517,77 @@ export default function JobDetailPage({ params }: { params: Promise<{ id: string
   const lockedByInvoice = invoices.some((i) => i.status === 'sent' || i.status === 'paid')
   /** The newest invoice that has gone out: it keeps the wording it was sent with. */
   const issuedInvoice = [...invoices].reverse().find((i) => i.status === 'sent' || i.status === 'paid')
+
+  /** No charge (0081): the customer pays nothing and the shop eats the parts. */
+  const noCharge = isNoChargeJob(job)
+  /** The jobs table has the columns (update 0081 is in). */
+  const noChargeReady = 'no_charge_reason' in job
+  /** Why the switch cannot move right now, in plain words; null = it can. The
+   *  note alone can always change: it is never on the customer's paper. */
+  const noChargeBlock = lockedByInvoice
+    ? `${issuedInvoice?.invoice_number ?? 'An invoice'} has gone to the customer and stays as it was sent. Void it first (Invoices, below), then ${noCharge ? 'turn No charge off or change the reason' : 'mark the job No charge'} and create a fresh invoice.`
+    : !noCharge && collectedCents > 0
+      ? `${formatCents(collectedCents)} is recorded as paid on this job, and a no-charge job takes no money. Give it back and delete the payment first.`
+      : null
+
+  /**
+   * Turn No charge on or off, change its reason, or its note. A draft invoice
+   * is brought back in step (lib/invoice-refresh: the same gates as Update
+   * from job), then the payment status: a no-charge job is settled, and one
+   * turned back off owes again. allowEmpty because a no-charge job's empty
+   * ledger is real, never a pre-ledger job's.
+   */
+  async function saveNoCharge(reason: NoChargeReason | null, noteText: string) {
+    if (ncBusy || !job) return
+    const reasonChanges = (job.no_charge_reason ?? null) !== reason
+    if (reasonChanges && noChargeBlock) {
+      setNcMsg({ text: noChargeBlock, ok: false })
+      return
+    }
+    setNcBusy(true)
+    setNcMsg(null)
+    const note = reason ? noteText.trim() || null : null
+    const { data, error } = await supabase
+      .from('jobs')
+      .update({ no_charge_reason: reason, no_charge_note: note })
+      .eq('id', id)
+      .select('id')
+    if (error || !data?.length) {
+      setNcMsg({
+        text: error
+          ? dbErrorWords(error, 'save No charge', 'no-charge jobs (migration 0081)')
+          : 'Nothing was saved: the job did not answer. Reload, sign in again if asked, and try again.',
+        ok: false,
+      })
+      setNcBusy(false)
+      return
+    }
+    let after = ''
+    if (reasonChanges) {
+      try {
+        const draft = await refreshDraftInvoice(id)
+        if (draft.blocked) after = ` ${draft.blocked}`
+        else if (draft.invoiceNumber) after = ` Draft ${draft.invoiceNumber} is updated to match.`
+        await syncJobPayment(id, { allowEmpty: true })
+      } catch (e) {
+        after = ` Saved, but the draft invoice or the payment status did not update (${
+          e instanceof Error ? e.message : String(e)
+        }). Reload the page and save again.`
+      }
+    }
+    setNcBusy(false)
+    setNcOpen(false)
+    setNcMsg({
+      text:
+        (reason == null
+          ? 'No charge is off: the job bills at the prices above again.'
+          : reasonChanges
+            ? `Marked No charge (${NO_CHARGE_REASON_LABEL[reason].toLowerCase()}). The customer owes nothing.`
+            : 'Saved.') + after,
+      ok: !after.includes('did not update') && !after.includes('still shows'),
+    })
+    await load()
+  }
   /** Work performed still reads exactly as the estimate described the job: the
    *  plan, copied in when the job was made, with nothing written since. */
   const workIsPlanWording =
@@ -1244,7 +1331,9 @@ export default function JobDetailPage({ params }: { params: Promise<{ id: string
     // payments on record: its credit is the pre-tax charge. A new invoice
     // would put sales tax on top of that and leave a balance the customer
     // does not owe on a job that says "paid". Refuse, in plain words.
-    if (job!.payment_status === 'paid' && payments.length === 0) {
+    // A no-charge job (0081) is settled with nothing paid on purpose: it gets
+    // its $0 invoice like any other job.
+    if (job!.payment_status === 'paid' && payments.length === 0 && !isNoChargeJob(job)) {
       setActionMsg({
         text: `${job!.job_number} was marked paid before payments were tracked, so there is no payment on record to set an invoice against. A new invoice would add sales tax on top of what the customer already paid and show a balance they do not owe. Nothing was created. To give them a copy of the bill, use ⋯ More → Print this job.`,
         ok: false,
@@ -1711,7 +1800,11 @@ export default function JobDetailPage({ params }: { params: Promise<{ id: string
               ) : stage === 'in_progress' ? (
                 <span className="chip chip-open">in progress</span>
               ) : (
-                <span className={`chip chip-${job.payment_status}`}>{job.payment_status}</span>
+                noCharge ? (
+                  <span className="chip chip-paid">no charge</span>
+                ) : (
+                  <span className={`chip chip-${job.payment_status}`}>{job.payment_status}</span>
+                )
               )}
               {/* Which paper the customer gets — Quote, no motor-vehicle wording. */}
               {serviceLine === 'aviation' && (
@@ -2435,7 +2528,116 @@ export default function JobDetailPage({ params }: { params: Promise<{ id: string
 
       {/* Money summary */}
       <div id="sec-money" data-sec className="card space-y-1">
-        <div className="label">Money</div>
+        <div className="flex items-center justify-between gap-2">
+          <div className="label !mb-0">Money</div>
+          {noChargeReady && !noCharge && !ncOpen && (
+            <button
+              className="btn btn-sm"
+              onClick={() => {
+                setNcReason('courtesy')
+                setNcNote('')
+                setNcMsg(null)
+                setNcOpen(true)
+              }}
+            >
+              No charge…
+            </button>
+          )}
+        </div>
+        {/* No charge (0081): the work keeps its prices, the customer pays
+            nothing, and the parts are the shop's loss. */}
+        {noCharge && !ncOpen && (
+          <div
+            className="flex flex-wrap items-center gap-2 rounded-lg px-3 py-2"
+            style={{ background: 'var(--status-ok-bg)', color: 'var(--status-ok-fg)' }}
+          >
+            <span className="min-w-0 flex-1 text-sm">
+              <b>No charge</b> · {NO_CHARGE_REASON_LABEL[job.no_charge_reason!]}
+              {job.no_charge_note && <span className="block text-xs opacity-90">{job.no_charge_note}</span>}
+            </span>
+            <button
+              className="btn btn-sm"
+              onClick={() => {
+                setNcReason(job.no_charge_reason!)
+                setNcNote(job.no_charge_note ?? '')
+                setNcMsg(null)
+                setNcOpen(true)
+              }}
+            >
+              Change
+            </button>
+            <button className="btn btn-sm" disabled={ncBusy} onClick={() => saveNoCharge(null, '')}>
+              Turn off
+            </button>
+          </div>
+        )}
+        {ncOpen && (
+          <div className="panel-in space-y-2 rounded-lg p-3" style={{ background: 'var(--bg2)' }}>
+            <p className="text-sm font-semibold">{noCharge ? 'No charge' : 'Do this job for free'}</p>
+            <p className="text-xs" style={{ color: 'var(--text3)' }}>
+              The customer pays nothing. Labor and parts stay at their normal prices, the invoice
+              lists them and a No charge line takes it to $0 with no sales tax. What the parts cost
+              you is this job&apos;s loss, and it shows in profit. Everything on the job is free,
+              including anything added later: paid extra work goes on its own job.
+            </p>
+            {noChargeBlock && (
+              <p className="text-xs" style={{ color: 'var(--status-wait-fg)' }} role="status">
+                {noChargeBlock}
+              </p>
+            )}
+            <fieldset className="space-y-1" disabled={!!noChargeBlock}>
+              <legend className="label !mb-1">Why</legend>
+              {NO_CHARGE_REASONS.map((r) => (
+                <label key={r} className="flex min-h-[44px] cursor-pointer items-start gap-2 py-1">
+                  <input
+                    type="radio"
+                    name="no-charge-reason"
+                    className="mt-1"
+                    checked={ncReason === r}
+                    onChange={() => setNcReason(r)}
+                  />
+                  <span>
+                    <span className="text-sm">{NO_CHARGE_REASON_LABEL[r]}</span>
+                    <span className="block text-xs" style={{ color: 'var(--text3)' }}>
+                      {NO_CHARGE_REASON_HINT[r]}
+                    </span>
+                  </span>
+                </label>
+              ))}
+            </fieldset>
+            <label className="label !mb-0" htmlFor="no-charge-note">
+              Your note (never on the customer&apos;s paper)
+            </label>
+            <textarea
+              id="no-charge-note"
+              className="textarea !min-h-[64px]"
+              placeholder="Redid the brake job from Nov 12: a caliper bolt had backed out."
+              value={ncNote}
+              onChange={(e) => setNcNote(e.target.value)}
+            />
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                className="btn btn-sm btn-primary"
+                disabled={ncBusy || (!noCharge && !!noChargeBlock)}
+                onClick={() => saveNoCharge(noCharge && noChargeBlock ? job.no_charge_reason! : ncReason, ncNote)}
+              >
+                {ncBusy ? 'Saving…' : noCharge ? 'Save' : 'Mark No charge'}
+              </button>
+              <button className="btn btn-sm" disabled={ncBusy} onClick={() => setNcOpen(false)}>
+                Cancel
+              </button>
+            </div>
+          </div>
+        )}
+        {ncMsg && (
+          <p
+            className="text-sm"
+            style={{ color: ncMsg.ok ? 'var(--green)' : 'var(--status-wait-fg)' }}
+            role="status"
+          >
+            {ncMsg.text}
+          </p>
+        )}
         <Row label={`Labor (${Number(job.labor_hours)} hr × ${formatCents(job.labor_rate_cents)})`} value={totals.labor_charge_cents} />
         <Row label="Parts cost (what you paid)" value={totals.parts_cost_cents} />
         {receiptTaxCents > 0 && (
@@ -2494,6 +2696,12 @@ export default function JobDetailPage({ params }: { params: Promise<{ id: string
             on the untaxed invoices. With none yet, the invoice Create invoice
             would build now, marked as an estimate. */}
         <div className="border-t pt-1" style={{ borderColor: 'var(--border2)' }}>
+          {noCharge && totals.waived_cents > 0 && (
+            <Row
+              label={`No charge (${NO_CHARGE_REASON_LABEL[job.no_charge_reason!].toLowerCase()})`}
+              value={-totals.waived_cents}
+            />
+          )}
           <Row label="Charged before tax" value={totals.total_charged_cents} />
           {govInvoice ? (
             <>
@@ -2501,7 +2709,9 @@ export default function JobDetailPage({ params }: { params: Promise<{ id: string
                 label={
                   govInvoice.tax_cents > 0
                     ? `Sales tax (${formatTaxRate(govInvoice.tax_rate_bp)})`
-                    : 'Sales tax (none on the invoice)'
+                    : noCharge
+                      ? 'Sales tax (none: nothing sold)'
+                      : 'Sales tax (none on the invoice)'
                 }
                 value={govInvoice.tax_cents}
               />
@@ -2518,10 +2728,12 @@ export default function JobDetailPage({ params }: { params: Promise<{ id: string
           ) : (
             invoiceEstimate && (
               <>
-                <Row
-                  label={`Sales tax when invoiced (${formatTaxRate(estimateRateBp)}, estimate)`}
-                  value={invoiceEstimate.tax_cents}
-                />
+                {!noCharge && (
+                  <Row
+                    label={`Sales tax when invoiced (${formatTaxRate(estimateRateBp)}, estimate)`}
+                    value={invoiceEstimate.tax_cents}
+                  />
+                )}
                 <Row label="Will bill" value={invoiceEstimate.total_cents} bold />
               </>
             )
@@ -2559,7 +2771,13 @@ export default function JobDetailPage({ params }: { params: Promise<{ id: string
             Note this can be true while NO single line looks underwater:
             freight and cores pass through at cost, so their share of the tax
             is never recovered by anything. */}
-        {receiptTaxCents > 0 &&
+        {noCharge && totals.parts_cost_cents > 0 && (
+          <p className="text-xs" style={{ color: 'var(--text3)' }}>
+            {`No charge: the customer pays nothing, so the ${formatCents(totals.parts_cost_cents)} the parts cost you is this job's loss.`}
+          </p>
+        )}
+        {!noCharge &&
+          receiptTaxCents > 0 &&
           totals.profit_cents < 0 &&
           totals.profit_cents + receiptTaxCents >= 0 && (
             <p className="text-xs" style={{ color: 'var(--orange)' }}>
@@ -2599,7 +2817,7 @@ export default function JobDetailPage({ params }: { params: Promise<{ id: string
               <span className="font-semibold">{inv.invoice_number}</span>
               <span className="flex items-center gap-2">
                 <span className="money">{formatCents(inv.total_cents)}</span>
-                <span className={statusChipClass(inv.status)}>{inv.status}</span>
+                <span className={statusChipClass(invoiceChipStatus(inv))}>{invoiceStatusText(inv)}</span>
               </span>
             </Link>
           ))}
@@ -2618,7 +2836,9 @@ export default function JobDetailPage({ params }: { params: Promise<{ id: string
                 BEFORE tax (the "Will bill" figure above adds the tax), so it
                 says so, and cash above that charge is paid ahead of the
                 invoice — never "over" a bill that does not exist yet. */}
-            {govInvoice
+            {noCharge && balanceDue <= 0 && overCollected <= 0
+              ? 'No charge ✓'
+              : govInvoice
               ? balanceDue > 0
                 ? `Balance due ${formatCents(balanceDue)}`
                 : overCollected > 0

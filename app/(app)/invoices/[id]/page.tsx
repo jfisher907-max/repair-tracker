@@ -11,6 +11,7 @@ import { buildInvoiceSnapshot, formatTaxRate, statusChipClass } from '@/lib/bill
 import { effectiveTaxRateBp } from '@/lib/calc'
 import { buildAuthorizationTrail, isOverApproval, loadJobAuthorization } from '@/lib/authorization'
 import { buildInvoiceEmail } from '@/lib/invoice-email'
+import { invoiceChipStatus, invoiceStatusText, isNoChargeInvoice } from '@/lib/no-charge'
 import { EmailButton, EmailCard } from '@/components/EmailHandoff'
 import { PAYMENT_METHODS, recordPayment, syncJobPayment } from '@/lib/payments'
 import { formatDate } from '@/lib/date'
@@ -290,9 +291,12 @@ export default function InvoiceDetailPage({ params }: { params: Promise<{ id: st
    * Falls back to the invoice number when a job has no title, rather than
    * sending "Invoice for  - $487.87".
    */
+  /** A no-charge job's invoice (0081): the work at its price, taken to $0. */
+  const noCharge = isNoChargeInvoice(invoice)
+  const shareAmount = noCharge ? 'no charge' : formatCents(invoice.total_cents)
   const shareText = invoice.job_title.trim()
-    ? `Invoice for ${invoice.job_title.trim()} - ${formatCents(invoice.total_cents)}`
-    : `Invoice ${invoice.invoice_number} - ${formatCents(invoice.total_cents)}`
+    ? `Invoice for ${invoice.job_title.trim()} - ${shareAmount}`
+    : `Invoice ${invoice.invoice_number} - ${shareAmount}`
   /** The rate this invoice owes the city: the rate pinned when it was issued
    *  (0047; a paid invoice that fell back to draft keeps it), else Settings'
    *  default, else 5% — and what that comes to on this price. The same
@@ -345,6 +349,9 @@ export default function InvoiceDetailPage({ params }: { params: Promise<{ id: st
     odometerMiles: invoice.odometer_miles ?? null,
     // Its frozen AOG / Nights & weekends markers (0065).
     marks: marksOf(invoice),
+    // No charge (0081): the amount taken off and the reason word it prints.
+    noChargeCents: invoice.no_charge_cents ?? 0,
+    noChargeReason: invoice.no_charge_reason ?? null,
   }
 
   /**
@@ -373,6 +380,8 @@ export default function InvoiceDetailPage({ params }: { params: Promise<{ id: st
     taxRateBp: doc.taxRateBp,
     taxCents: doc.taxCents,
     totalCents: doc.totalCents,
+    noChargeCents: doc.noChargeCents ?? 0,
+    noChargeReason: invoice.no_charge_reason ?? null,
     paidCents: doc.paidCents ?? 0,
     paidDate: doc.paidDate,
     memo: doc.memo,
@@ -398,6 +407,12 @@ export default function InvoiceDetailPage({ params }: { params: Promise<{ id: st
       // status should be may change with it.
       try {
         await syncJobPayment(invoice!.job_id)
+      } catch {}
+    } else if (noCharge && (fields.status === 'sent' || fields.status === 'draft')) {
+      // A no-charge invoice settles at $0 the moment it goes out, and an Undo
+      // takes that back (0081; refresh_job_payment_cache does the same).
+      try {
+        await syncJobPayment(invoice!.job_id, { allowEmpty: true })
       } catch {}
     }
     await load()
@@ -444,7 +459,7 @@ export default function InvoiceDetailPage({ params }: { params: Promise<{ id: st
             <Link href="/billing" className="btn btn-sm desk-only">← Billing</Link>
             <Link href={`/jobs/${invoice.job_id}`} className="btn btn-sm">Job →</Link>
           </div>
-          <span className={statusChipClass(invoice.status)}>{invoice.status}</span>
+          <span className={statusChipClass(invoiceChipStatus(invoice))}>{invoiceStatusText(invoice)}</span>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <button className="btn btn-sm btn-primary" onClick={shareLink}>Send link</button>
@@ -595,7 +610,7 @@ export default function InvoiceDetailPage({ params }: { params: Promise<{ id: st
               </button>
             </div>
           )}
-          {invoice.status !== 'paid' && invoice.status !== 'void' && (
+          {invoice.status !== 'paid' && invoice.status !== 'void' && !noCharge && (
             <button
               className="btn btn-sm"
               style={{ borderColor: 'var(--green)', color: 'var(--green)' }}
@@ -607,7 +622,7 @@ export default function InvoiceDetailPage({ params }: { params: Promise<{ id: st
               Record payment
             </button>
           )}
-          {invoice.status !== 'void' && invoice.status !== 'paid' && (
+          {invoice.status !== 'void' && (invoice.status !== 'paid' || noCharge) && (
             <button
               className="btn btn-sm btn-danger"
               onClick={() => {
@@ -869,7 +884,8 @@ export default function InvoiceDetailPage({ params }: { params: Promise<{ id: st
               setEmailMarkedSent(null)
             }}
           >
-            {emailMarkedSent && invoice.status === 'sent' && (
+            {/* A no-charge invoice settles the moment it is sent, so its Undo shows while paid. */}
+            {emailMarkedSent && (invoice.status === 'sent' || (noCharge && invoice.status === 'paid')) && (
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-sm">
                   Marked as sent, so this is now {invoice.customer_name.split(/\s+/)[0] || 'the customer'}&apos;s copy
@@ -881,7 +897,11 @@ export default function InvoiceDetailPage({ params }: { params: Promise<{ id: st
                     const prevSentAt = emailMarkedSent.prevSentAt
                     setEmailOpened(false)
                     setEmailMarkedSent(null)
-                    await patch({ status: 'draft', sent_at: prevSentAt })
+                    await patch(
+                      noCharge
+                        ? { status: 'draft', sent_at: prevSentAt, paid_at: null }
+                        : { status: 'draft', sent_at: prevSentAt },
+                    )
                   }}
                 >
                   Undo

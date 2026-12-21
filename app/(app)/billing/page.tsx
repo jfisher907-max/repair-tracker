@@ -8,6 +8,7 @@ import { formatCents } from '@/lib/money'
 import { formatDate } from '@/lib/date'
 import { quoteStatusColors, statusChipClass } from '@/lib/billing'
 import { TONE_COLOR, activityChip, type InvoiceActivity } from '@/lib/invoice-activity'
+import { invoiceChipStatus, invoiceStatusText, isNoChargeInvoice } from '@/lib/no-charge'
 import { syncJobPayment } from '@/lib/payments'
 import { computeFinances, financeYears, jobsToInvoice, loadFinanceRows, type FinanceRows } from '@/lib/finances'
 import { loadTaxFilings, salesTaxPaid } from '@/lib/sales-tax'
@@ -23,7 +24,8 @@ function todayIso(): string {
 }
 
 function isOverdue(inv: Invoice): boolean {
-  return inv.status === 'sent' && !!inv.due_date && inv.due_date < todayIso()
+  // A no-charge invoice (0081) asks for nothing, so it is never late.
+  return inv.status === 'sent' && !isNoChargeInvoice(inv) && !!inv.due_date && inv.due_date < todayIso()
 }
 
 function overdueDays(inv: Invoice): number {
@@ -226,7 +228,7 @@ function BillingInner() {
                     {isOverdue(inv) ? (
                       <span className="chip chip-overdue">overdue {overdueDays(inv)}d</span>
                     ) : (
-                      <span className={statusChipClass(inv.status)}>{inv.status}</span>
+                      <span className={statusChipClass(invoiceChipStatus(inv))}>{invoiceStatusText(inv)}</span>
                     )}
                     {/* Whether the customer has opened it or tapped Pay. */}
                     {(() => {

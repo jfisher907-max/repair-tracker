@@ -9,6 +9,7 @@ import { BRAND_NAME } from '@/lib/brand'
 import { supabase } from '@/lib/supabase'
 import { isLive, type Recommendation } from '@/lib/recommendations'
 import { computeTotals, governingInvoice } from '@/lib/calc'
+import { noChargeLineLabel } from '@/lib/no-charge'
 import { formatTaxRate } from '@/lib/billing'
 import { formatCents, formatMiles } from '@/lib/money'
 import { formatDate } from '@/lib/date'
@@ -80,12 +81,15 @@ type ReportInvoice = Pick<
   | 'created_at'
   | 'service_line'
   | 'aircraft'
+  | 'no_charge_cents'
+  | 'no_charge_reason'
 >
 
 // service_line and aircraft (0055): the paper it went out on, and its frozen
-// airframe hours — both customer-facing.
+// airframe hours — both customer-facing. no_charge_cents / no_charge_reason
+// (0081): the No charge line the invoice itself prints.
 const INVOICE_FIELDS =
-  'id, job_id, invoice_number, status, lines, labor_hours, labor_rate_cents, labor_cents, parts_cents, tax_rate_bp, tax_cents, total_cents, created_at, service_line, aircraft'
+  'id, job_id, invoice_number, status, lines, labor_hours, labor_rate_cents, labor_cents, parts_cents, tax_rate_bp, tax_cents, total_cents, created_at, service_line, aircraft, no_charge_cents, no_charge_reason'
 
 interface ReportJob {
   job: Job
@@ -518,6 +522,9 @@ function Report() {
               const laborCents = invoice ? invoice.labor_cents : totals.labor_charge_cents
               const laborHours = billedHours({ job, invoice })
               const laborRate = invoice ? invoice.labor_rate_cents : job.labor_rate_cents
+              // No charge (0081): the invoice's frozen amount, or the job's as it stands.
+              const noChargeCents = invoice ? (invoice.no_charge_cents ?? 0) : totals.waived_cents
+              const noChargeReason = invoice ? invoice.no_charge_reason : job.no_charge_reason
               // With a parts-charged override in place, per-line receipt prices
               // would expose actual cost vs. markup — so lines print without
               // prices and only the charged totals show. An invoice's frozen
@@ -641,6 +648,12 @@ function Report() {
                         </span>
                         <span className="doc-tv">{formatCents(laborCents)}</span>
                       </div>
+                      {noChargeCents > 0 && (
+                        <div className="doc-trow">
+                          <span className="doc-tl">{noChargeLineLabel(noChargeReason)}</span>
+                          <span className="doc-tv">−{formatCents(noChargeCents)}</span>
+                        </div>
+                      )}
                       {invoice && invoice.tax_cents > 0 && (
                         <div className="doc-trow">
                           <span className="doc-tl">Sales tax ({formatTaxRate(invoice.tax_rate_bp)})</span>

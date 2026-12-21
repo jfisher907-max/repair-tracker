@@ -23,6 +23,7 @@ import CardTestNote from '@/components/public/CardTestNote'
 import SharedPhotos from '@/components/public/SharedPhotos'
 import TipPicker from '@/components/public/TipPicker'
 import { lineOf, marksOf, type AircraftSnapshot, type ServiceLine } from '@/lib/service-line'
+import { isNoChargeReason } from '@/lib/no-charge'
 import type { AuthorizationEntry, DocLine } from '@/lib/types'
 
 interface PublicInvoice {
@@ -59,6 +60,11 @@ interface PublicInvoice {
   /** The car's odometer reading frozen with the invoice (0078); null when
    *  none was recorded or on aircraft paper. Absent before 0078. */
   odometer_miles?: number | null
+  /** No charge (0081): what the invoice takes off to reach $0, and the reason
+   *  word it prints (courtesy / warranty / other). 0 / null on every other
+   *  invoice; absent before 0081. */
+  no_charge_cents?: number
+  no_charge_reason?: string | null
   business: {
     name: string
     phone: string
@@ -239,9 +245,12 @@ export default function PublicInvoicePage({ params }: { params: Promise<{ token:
     )
   }
 
-  const balanceCents = Math.max(0, invoice.total_cents - (invoice.amount_paid_cents ?? 0))
+  /** A no-charge invoice (0081): nothing to pay, ever. */
+  const noCharge = isNoChargeReason(invoice.no_charge_reason)
+  const balanceCents = noCharge ? 0 : Math.max(0, invoice.total_cents - (invoice.amount_paid_cents ?? 0))
   /** Whether a card button belongs on this invoice at all. */
-  const payable = invoice.status !== 'paid' && invoice.status !== 'void' && balanceCents >= CARD_MIN_CENTS
+  const payable =
+    !noCharge && invoice.status !== 'paid' && invoice.status !== 'void' && balanceCents >= CARD_MIN_CENTS
 
   const doc: DocData = {
     docType: 'Invoice',
@@ -271,11 +280,23 @@ export default function PublicInvoicePage({ params }: { params: Promise<{ token:
     aircraft: invoice.aircraft ?? null,
     odometerMiles: invoice.odometer_miles ?? null,
     marks: marksOf(invoice),
+    noChargeCents: invoice.no_charge_cents ?? 0,
+    noChargeReason: invoice.no_charge_reason ?? null,
   }
 
   return (
     <div className="min-h-dvh" style={{ background: '#e9ebef' }}>
-      {invoice.status === 'paid' && (
+      {/* No charge (0081): the work is listed for the customer's records and
+          nothing is owed, so it never says "paid". */}
+      {noCharge && invoice.status !== 'void' && (
+        <div
+          className="no-print px-4 py-3 text-center font-semibold"
+          style={{ background: 'rgba(76,217,123,0.16)', color: '#0f3d24' }}
+        >
+          No charge for this work. Nothing to pay.
+        </div>
+      )}
+      {invoice.status === 'paid' && !noCharge && (
         <div
           className="no-print px-4 py-3 text-center font-semibold"
           style={{ background: 'rgba(76,217,123,0.16)', color: '#0f3d24' }}

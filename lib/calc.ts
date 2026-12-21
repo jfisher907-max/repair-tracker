@@ -9,6 +9,8 @@ export interface ComputedTotals {
   total_charged_cents: number
   included_tax_cents: number
   profit_cents: number
+  /** A no-charge job's labor + parts charged, forgiven (0081); 0 otherwise. */
+  waived_cents: number
 }
 
 /**
@@ -31,7 +33,7 @@ export interface ComputedTotals {
  * profit that reads high by that amount on the six pre-rule jobs.
  */
 export function computeTotals(
-  job: Pick<Job, 'labor_hours' | 'labor_rate_cents' | 'parts_charged_override_cents'>,
+  job: Pick<Job, 'labor_hours' | 'labor_rate_cents' | 'parts_charged_override_cents' | 'no_charge_reason'>,
   lines: Pick<PartLine, 'line_total_cents' | 'line_charge_total_cents'>[],
   receiptTaxCents = 0,
   includedTaxCents = 0,
@@ -44,7 +46,13 @@ export function computeTotals(
     0,
   )
   const partsCharged = job.parts_charged_override_cents ?? lineCharges
-  const total = labor + partsCharged
+  // A no-charge job (0081): labor and parts keep their normal prices, the
+  // customer pays nothing, and the parts are the shop's loss. The view does
+  // the same: waived = labor + parts, total 0.
+  // greatest(0, …) in the view: a job already at $0 or less has nothing to forgive.
+  const noCharge = job.no_charge_reason != null
+  const waived = noCharge ? Math.max(0, labor + partsCharged) : 0
+  const total = labor + partsCharged - waived
   return {
     labor_charge_cents: labor,
     parts_cost_cents: partsCost,
@@ -52,6 +60,7 @@ export function computeTotals(
     total_charged_cents: total,
     included_tax_cents: includedTaxCents,
     profit_cents: total - partsCost - includedTaxCents,
+    waived_cents: waived,
   }
 }
 

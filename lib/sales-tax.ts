@@ -2,6 +2,7 @@ import { governingInvoice } from './calc'
 import { cashInRows, isBookedJob, prorateInvoiceTax, type CashIn, type FinanceRows } from './finances'
 import { formatDate } from './date'
 import { formatCents } from './money'
+import { isNoChargeJob } from './no-charge'
 import { supabase } from './supabase'
 import { reminderEdge, type ReminderEdge } from './tax-calendar'
 import type { Settings, TaxBasis, TaxFiling } from './types'
@@ -630,6 +631,8 @@ export function readiness(input: {
   // 1. Every job finished in the quarter is billed.
   const notBilled = rows.jobs.filter((it) => {
     if (isBookedJob(it.job) || !inQuarter(it.job.date, qt)) return false
+    // A no-charge job (0081) sold nothing, so it has no sale to put on paper.
+    if (isNoChargeJob(it.job)) return false
     const inv = gov.get(it.job.id)
     return !inv || (inv.status !== 'sent' && inv.status !== 'paid')
   })
@@ -641,7 +644,7 @@ export function readiness(input: {
           ok: false,
           title: `${notBilled.length} finished job${notBilled.length === 1 ? ' has' : 's have'} no invoice sent`,
           detail:
-            'Send the invoice (or void it, or bin the job if it should never be billed). Until then that sale is not in these figures.',
+            'Send the invoice (or void it, mark the job No charge if the work was free, or bin it if the job never happened). Until then that sale is not in these figures.',
           refs: notBilled.map((it) =>
             jobRef(it.job.id, it.job.job_number, gov.get(it.job.id) ? ' (draft only)' : ''),
           ),

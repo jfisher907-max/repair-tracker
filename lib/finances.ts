@@ -1,6 +1,7 @@
 import { supabase } from './supabase'
 import { fetchJobsWithContext, type JobWithContext } from './data'
 import { collectedForJob, governingInvoice, overCollectedCents, owedGrossCents, unpaidBalanceCents } from './calc'
+import { isNoChargeJob } from './no-charge'
 import type { Job } from './types'
 
 /**
@@ -255,6 +256,13 @@ export interface Finances {
   partsMarkup: number
   /** What the done work earned, paid or not: labor sold plus parts margin, net of included tax. */
   earned: number
+  /**
+   * No-charge work done in scope (0081): how many jobs, what they would have
+   * billed at normal prices, and the parts cost the shop ate. None of it is in
+   * charged, laborCharged or partsCharged; the parts cost IS in partsCostOnJobs,
+   * so earned already carries the loss.
+   */
+  givenAway: { jobs: number; valueCents: number; partsCostCents: number }
   overhead: number
   /** Done jobs not paid (unpaid or partial). */
   owedJobs: number
@@ -559,6 +567,7 @@ export function computeFinances(rows: FinanceRows, year: 'all' | number, now: Da
   let laborCharged = 0
   let partsCharged = 0
   let partsCostOnJobs = 0
+  const givenAway = { jobs: 0, valueCents: 0, partsCostCents: 0 }
   let owedJobs = 0
   let uninvoicedJobs = 0
   let oldestOwed: OldestOwed | null = null
@@ -636,8 +645,20 @@ export function computeFinances(rows: FinanceRows, year: 'all' | number, now: Da
     // customer's balance are untouched — the document did not change.
     const included = includedTaxOf(it.job.id)
     charged += t.total_charged_cents - included
-    laborCharged += t.labor_charge_cents
-    partsCharged += t.parts_charged_cents
+    if (isNoChargeJob(it.job)) {
+      // Free work (0081) sold nothing: its labor and parts stay out of the
+      // sold figures, and its parts cost below is the loss. total_charged is
+      // 0, so charged gets nothing either; adding it to partsCharged (not a
+      // plain 0) keeps laborCharged + partsCharged = charged to the cent even
+      // on a job whose work came to less than nothing (waived stops at 0).
+      givenAway.jobs += 1
+      givenAway.valueCents += t.waived_cents ?? 0
+      givenAway.partsCostCents += t.parts_cost_cents
+      partsCharged += t.total_charged_cents
+    } else {
+      laborCharged += t.labor_charge_cents
+      partsCharged += t.parts_charged_cents
+    }
     partsCostOnJobs += t.parts_cost_cents
     const gov = govByJob.get(it.job.id)
     // Still owed on the work before any tax LINE: the tax riding in a partial
@@ -692,7 +713,9 @@ export function computeFinances(rows: FinanceRows, year: 'all' | number, now: Da
     }
     unpaid += owed
     m.billed += t.total_charged_cents - included
-    m.earned += t.labor_charge_cents + (t.parts_charged_cents - t.parts_cost_cents) - included
+    // total_charged is labor + parts on every job but a no-charge one (0081),
+    // where it is 0 and the parts cost is the loss.
+    m.earned += t.total_charged_cents - t.parts_cost_cents - included
     m.unpaid += owed
     if (it.job.payment_status !== 'paid' && (oldestOwed === null || it.job.date < oldestOwed.date)) {
       oldestOwed = {
@@ -872,6 +895,7 @@ export function computeFinances(rows: FinanceRows, year: 'all' | number, now: Da
     partsCostOnJobs,
     partsMarkup,
     earned: laborCharged + partsMarkup - includedOnJobs,
+    givenAway,
     overhead,
     owedJobs,
     uninvoicedJobs,

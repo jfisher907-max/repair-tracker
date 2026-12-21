@@ -90,6 +90,11 @@ export interface Job {
   actual_hours?: number | null
   /** Set while the job clock runs (0068); Stop folds it into actual_hours. */
   clock_started_at?: string | null
+  /** No-charge job (0081, lib/no-charge): why it is free. Set = the customer
+   *  owes nothing and the shop eats the parts. Optional: a row read before 0081. */
+  no_charge_reason?: 'courtesy' | 'warranty' | 'other' | null
+  /** The owner's own note on why (0081). Never on the customer's paper. */
+  no_charge_note?: string | null
   notes: string | null
   created_at: string
   updated_at: string
@@ -394,6 +399,11 @@ export interface Invoice {
    *  re-freeze); frozen once issued. Car paper only; null = no reading.
    *  Optional: a row read before 0078. */
   odometer_miles?: number | null
+  /** No-charge invoice (0081): the work at its normal price, taken to $0 by
+   *  this much (labor + parts), printed with the reason. 0 / null otherwise.
+   *  Frozen once issued. Optional: a row read before 0081. */
+  no_charge_cents?: number
+  no_charge_reason?: 'courtesy' | 'warranty' | 'other' | null
   public_token: string
   sent_at: string | null
   paid_at: string | null
@@ -411,6 +421,9 @@ export interface JobTotals {
   included_tax_cents: number
   /** total_charged − parts cost − included tax. total_charged itself is untouched. */
   profit_cents: number
+  /** A no-charge job's labor + parts charged, forgiven (0081); total_charged is
+   *  then 0. 0 on every other job. Optional: a row read before 0081. */
+  waived_cents?: number
 }
 
 /** One line returned by the AI receipt extraction endpoint. */

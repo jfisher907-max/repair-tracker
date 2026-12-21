@@ -1,3 +1,4 @@
+import { isNoChargeReason, type NoChargeReason } from './no-charge'
 import { needsPartConditions, type ServiceLine } from './service-line'
 import type { DepositKind, DocLine, Job, PartCondition, PartLine, Quote, QuoteLine } from './types'
 
@@ -113,6 +114,8 @@ export function buildInvoiceSnapshot(
   tax_rate_bp: number
   tax_cents: number
   total_cents: number
+  no_charge_cents: number
+  no_charge_reason: NoChargeReason | null
 } {
   const labor = Math.round(Number(job.labor_hours) * job.labor_rate_cents)
   const partTags = needsPartConditions(line)
@@ -153,7 +156,14 @@ export function buildInvoiceSnapshot(
       }))
     parts = lines.reduce((s, l) => s + l.line_total_cents, 0)
   }
-  const tax = Math.round(((labor + parts) * taxRateBp) / 10000)
+  // A no-charge job (0081): the work prints at its normal price, then one
+  // "No charge" amount takes it to $0. Nothing is sold, so no sales tax: the
+  // tax line, the total and the 0047 trigger's included tax all read 0. A job
+  // whose work comes to $0 or less already has nothing to forgive.
+  const reason = isNoChargeReason(job.no_charge_reason) ? job.no_charge_reason : null
+  const noCharge = reason ? Math.max(0, labor + parts) : 0
+  const net = labor + parts - noCharge
+  const tax = Math.round((net * taxRateBp) / 10000)
   return {
     lines,
     labor_hours: Number(job.labor_hours),
@@ -162,7 +172,9 @@ export function buildInvoiceSnapshot(
     parts_cents: parts,
     tax_rate_bp: taxRateBp,
     tax_cents: tax,
-    total_cents: labor + parts + tax,
+    total_cents: net + tax,
+    no_charge_cents: noCharge,
+    no_charge_reason: reason,
   }
 }
 

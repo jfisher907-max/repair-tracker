@@ -8,6 +8,7 @@ import { fetchJobsWithContext, type JobWithContext } from '@/lib/data'
 import { isBookedJob, preLedgerCash } from '@/lib/finances'
 import { collectedForJob, governingInvoice, owedGrossCents } from '@/lib/calc'
 import { formatCents } from '@/lib/money'
+import { NO_CHARGE_REASON_LABEL, isNoChargeJob } from '@/lib/no-charge'
 import { formatDate } from '@/lib/date'
 import { actualHours, efficiencyColor, efficiencyPct, formatHours, formatPct, summarizeEfficiency } from '@/lib/labor-time'
 import { EXPENSE_LINES, totalsByLine } from '@/lib/schedule-c'
@@ -272,6 +273,26 @@ export default function ReportsPage() {
     }
     const topCustomers = [...byCustomer.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5)
 
+    // No-charge work (0081): done jobs this year the customer paid nothing
+    // for. Their price is in no revenue figure above; their parts cost is in
+    // the parts figures, which is where the loss already shows.
+    const noChargeRows = doneJobs
+      .filter((j) => inYear(j.job.date) && isNoChargeJob(j.job))
+      .map((j) => ({
+        id: j.job.id,
+        job: j.job.job_number,
+        date: j.job.date,
+        customer: j.customer?.name ?? '—',
+        reason: NO_CHARGE_REASON_LABEL[j.job.no_charge_reason!],
+        value: j.totals?.waived_cents ?? 0,
+        parts: j.totals?.parts_cost_cents ?? 0,
+      }))
+    const noCharge = {
+      rows: noChargeRows,
+      value: noChargeRows.reduce((s, r) => s + r.value, 0),
+      parts: noChargeRows.reduce((s, r) => s + r.parts, 0),
+    }
+
     // Actual time vs book (0068): done jobs this year with time logged. Jobs
     // never tracked (actual_hours null) stay out instead of reading as 0 hr.
     const timedJobs = doneJobs.filter(
@@ -290,6 +311,7 @@ export default function ReportsPage() {
     const byLine = totalsByLine(expenses.filter((e) => inYear(e.date)), year)
 
     return {
+      noCharge,
       months,
       totals,
       taxCollected,
@@ -660,6 +682,41 @@ export default function ReportsPage() {
                     <tr key={name}>
                       <td>{name}</td>
                       <td className="num">{formatCents(cents)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </section>
+          )}
+
+          {/* What was given away, for the owner: not a figure in the books
+              above (its parts cost already is), so left off the printed copy. */}
+          {report.noCharge.rows.length > 0 && (
+            <section className="no-print">
+              <h2 className="text-lg font-bold">No-charge work — {year}</h2>
+              <p className="report-meta mt-1">
+                {`${report.noCharge.rows.length} job${report.noCharge.rows.length === 1 ? '' : 's'} done free: ${formatCents(report.noCharge.value)} of work at your normal prices, and ${formatCents(report.noCharge.parts)} in parts you paid for. The parts cost is already in the parts figures above; the work's price is in no revenue figure.`}
+              </p>
+              <table className="report-table">
+                <thead>
+                  <tr>
+                    <th>Job</th>
+                    <th>Customer</th>
+                    <th>Why</th>
+                    <th className="num">Work</th>
+                    <th className="num">Parts cost</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {report.noCharge.rows.map((r) => (
+                    <tr key={r.id}>
+                      <td>
+                        {r.job} · {formatDate(r.date)}
+                      </td>
+                      <td>{r.customer}</td>
+                      <td>{r.reason}</td>
+                      <td className="num">{formatCents(r.value)}</td>
+                      <td className="num">{formatCents(r.parts)}</td>
                     </tr>
                   ))}
                 </tbody>
