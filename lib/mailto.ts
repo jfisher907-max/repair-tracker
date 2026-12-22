@@ -43,8 +43,8 @@ export function lineText(
 }
 
 /**
- * The same line with no price, for a no-charge invoice (lib/no-charge
- * noChargePrintedCents): "- Brake pads · New" or "- Wiper blade (qty 2)".
+ * The same line with no price, for a no-charge invoice (lib/no-charge):
+ * "- Brake pads · New" or "- Wiper blade (qty 2)".
  */
 export function lineNameText(l: { description: string; qty: number }, tag?: string | null): string {
   const qty = Number(l.qty)

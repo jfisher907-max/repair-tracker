@@ -12,9 +12,16 @@
  *  - its invoice snapshot keeps the work at normal prices and freezes
  *    no_charge_cents / no_charge_reason with the rest once issued; no sales
  *    tax; once sent it settles at $0 (status 'paid');
- *  - its paper lists the parts like any invoice but with NO prices, shows the
- *    labor, and a "No charge" line takes the labor off to reach $0
- *    (noChargePrintedCents below).
+ *  - its paper prints no money but the $0.00 Total. The owner, 2026-12-21:
+ *    "Even on no charge invoices, I still want the parts to show up like they
+ *    do on regular invoices, just no prices attached to the parts", then "I
+ *    dont even want to see the labor rate @ (hour rate). You can show how many
+ *    hours the job was but don't attach a dollar amount to it." So the parts
+ *    list with no prices and no Parts row, labor prints its hours only
+ *    ("Labor · 1.5 hr"), and the "No charge" line prints the reason with no
+ *    amount. The frozen no_charge_cents (labor + parts) stays the record of
+ *    what was given away and never prints. The invoice (DocView), its email
+ *    and the customer report all follow this.
  *
  * The reason prints on the customer's invoice. The note never does: it lives
  * on the job only (jobs.no_charge_note) and no public function returns it.
@@ -38,25 +45,11 @@ export const NO_CHARGE_REASON_HINT: Record<NoChargeReason, string> = {
   other: 'Anything else. Say what in the note.',
 }
 
-/** What the customer's paper prints for the line that takes the bill to $0. */
+/** The line a free invoice prints above its $0.00 Total, with no amount. */
 export function noChargeLineLabel(reason: NoChargeReason | null | undefined): string {
   if (reason === 'courtesy') return 'No charge (courtesy)'
   if (reason === 'warranty') return 'No charge (warranty)'
   return 'No charge'
-}
-
-/**
- * What the "No charge" line takes off on a free invoice's paper. The owner,
- * 2026-12-21: "Even on no charge invoices, I still want the parts to show up
- * like they do on regular invoices, just no prices attached to the parts."
- * So the parts print with no price and there is no Parts row; the line takes
- * off only the labor the paper shows, and the rows still add to the $0.00
- * Total. The invoice's frozen no_charge_cents (labor + parts) stays the record
- * of what was given away and never prints. Used by the invoice (DocView), its
- * email and the customer report, so all three read alike.
- */
-export function noChargePrintedCents(laborCents: number): number {
-  return Math.max(0, laborCents)
 }
 
 export function isNoChargeReason(v: unknown): v is NoChargeReason {

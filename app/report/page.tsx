@@ -9,7 +9,7 @@ import { BRAND_NAME } from '@/lib/brand'
 import { supabase } from '@/lib/supabase'
 import { isLive, type Recommendation } from '@/lib/recommendations'
 import { computeTotals, governingInvoice } from '@/lib/calc'
-import { isNoChargeReason, noChargeLineLabel, noChargePrintedCents } from '@/lib/no-charge'
+import { isNoChargeReason, noChargeLineLabel } from '@/lib/no-charge'
 import { formatTaxRate } from '@/lib/billing'
 import { formatCents, formatMiles } from '@/lib/money'
 import { formatDate } from '@/lib/date'
@@ -523,11 +523,11 @@ function Report() {
               const laborHours = billedHours({ job, invoice })
               const laborRate = invoice ? invoice.labor_rate_cents : job.labor_rate_cents
               // No charge (0081): the invoice's frozen reason, or the job's as it
-              // stands. Printed as the invoice prints it: parts with no prices,
-              // no Parts row, and the No charge line taking off the labor only.
+              // stands. Printed as the invoice prints it (lib/no-charge): no money
+              // but the $0.00 Total, so parts with no prices and no Parts row,
+              // labor as hours only, and the reason with no amount.
               const noChargeReason = invoice ? invoice.no_charge_reason : job.no_charge_reason
               const noCharge = isNoChargeReason(noChargeReason)
-              const noChargeCents = noCharge ? noChargePrintedCents(laborCents) : 0
               // With a parts-charged override in place, per-line receipt prices
               // would expose actual cost vs. markup — so lines print without
               // prices and only the charged totals show. An invoice's frozen
@@ -646,19 +646,24 @@ function Report() {
                           <span className="doc-tv">{formatCents(partsCents)}</span>
                         </div>
                       )}
-                      <div className="doc-trow">
-                        <span className="doc-tl">
-                          Labor
-                          {laborHours > 0 && (
-                            <> · {laborHours} hr @ {formatCents(laborRate)}/hr</>
-                          )}
-                        </span>
-                        <span className="doc-tv">{formatCents(laborCents)}</span>
-                      </div>
+                      {/* A free job's labor: its hours only, and no row with none. */}
+                      {(!noCharge || laborHours > 0) && (
+                        <div className="doc-trow">
+                          <span className="doc-tl">
+                            Labor
+                            {laborHours > 0 &&
+                              (noCharge ? (
+                                <> · {laborHours} hr</>
+                              ) : (
+                                <> · {laborHours} hr @ {formatCents(laborRate)}/hr</>
+                              ))}
+                          </span>
+                          {!noCharge && <span className="doc-tv">{formatCents(laborCents)}</span>}
+                        </div>
+                      )}
                       {noCharge && (
                         <div className="doc-trow">
                           <span className="doc-tl">{noChargeLineLabel(noChargeReason)}</span>
-                          {noChargeCents > 0 && <span className="doc-tv">−{formatCents(noChargeCents)}</span>}
                         </div>
                       )}
                       {invoice && invoice.tax_cents > 0 && (

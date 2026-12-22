@@ -400,10 +400,10 @@ export interface Invoice {
    *  Optional: a row read before 0078. */
   odometer_miles?: number | null
   /** No-charge invoice (0081): the work at its normal price, taken to $0 by
-   *  this much (labor + parts): the record of what was given away. The paper
-   *  prints the reason and takes off the labor only (lib/no-charge
-   *  noChargePrintedCents). 0 / null otherwise. Frozen once issued. Optional:
-   *  a row read before 0081. */
+   *  this much (labor + parts): the record of what was given away. Never
+   *  printed: the paper shows the reason and no money but the $0.00 Total
+   *  (lib/no-charge). 0 / null otherwise. Frozen once issued. Optional: a row
+   *  read before 0081. */
   no_charge_cents?: number
   no_charge_reason?: 'courtesy' | 'warranty' | 'other' | null
   public_token: string

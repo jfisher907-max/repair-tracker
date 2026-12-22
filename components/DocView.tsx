@@ -18,7 +18,7 @@ import {
   type ServiceMarks,
 } from '@/lib/service-line'
 import type { AuthorizationEntry, DocLine } from '@/lib/types'
-import { isNoChargeReason, noChargeLineLabel, noChargePrintedCents, type NoChargeReason } from '@/lib/no-charge'
+import { isNoChargeReason, noChargeLineLabel, type NoChargeReason } from '@/lib/no-charge'
 
 export interface DocData {
   docType: 'Quote' | 'Invoice'
@@ -61,11 +61,11 @@ export interface DocData {
   /** Aviation: AOG / Nights & weekends (0065), printed as one "Service" item
    *  when either is set. Ignored on car paper. */
   marks?: Partial<ServiceMarks> | null
-  /** Invoice: a no-charge job's frozen amount and reason (0081). The parts
-   *  print with no prices and no Parts row, the labor prints as usual, a "No
-   *  charge" line takes the labor off (noChargePrintedCents), and the card says
-   *  No charge. The frozen amount itself never prints. Absent / null on every
-   *  other invoice. */
+  /** Invoice: a no-charge job's frozen amount and reason (0081). The paper
+   *  prints no money but the $0.00 Total (lib/no-charge): parts with no
+   *  prices and no Parts row, labor as hours only, a "No charge (reason)" line
+   *  with no amount, and the card says No charge. The frozen amount itself
+   *  never prints. Absent / null on every other invoice. */
   noChargeCents?: number | null
   noChargeReason?: NoChargeReason | string | null
 }
@@ -121,8 +121,7 @@ export default function DocView({ doc }: { doc: DocData }) {
   /** A no-charge invoice (0081): nothing is owed, ever, so no balance and no tax. */
   const noCharge = !isQuote && isNoChargeReason(doc.noChargeReason)
   /** The owner, 2026-12-21: a free invoice lists the parts "just no prices
-   *  attached to the parts". The No charge line takes off the labor only. */
-  const noChargeCents = noCharge ? noChargePrintedCents(doc.laborCents) : 0
+   *  attached to the parts", and labor as hours with no rate or amount. */
   const showLinePrices = !noCharge && (doc.lines.length > 1 || doc.lines.some((l) => Number(l.qty) !== 1))
 
   const paid = doc.paidCents ?? 0
@@ -277,21 +276,25 @@ export default function DocView({ doc }: { doc: DocData }) {
                 <span className="doc-tv">{formatCents(doc.linesCents)}</span>
               </div>
             )}
-            {doc.laborCents !== 0 && (
+            {(doc.laborCents !== 0 || (noCharge && doc.laborHours > 0)) && (
               <div className="doc-trow">
                 <span className="doc-tl">
                   Labor
-                  {doc.laborHours > 0 && <> · {Number(doc.laborHours)} hr @ {formatCents(doc.laborRateCents)}/hr</>}
+                  {/* A free invoice shows the hours only: no rate, no amount. */}
+                  {doc.laborHours > 0 &&
+                    (noCharge ? (
+                      <> · {Number(doc.laborHours)} hr</>
+                    ) : (
+                      <> · {Number(doc.laborHours)} hr @ {formatCents(doc.laborRateCents)}/hr</>
+                    ))}
                 </span>
-                <span className="doc-tv">{formatCents(doc.laborCents)}</span>
+                {!noCharge && <span className="doc-tv">{formatCents(doc.laborCents)}</span>}
               </div>
             )}
-            {/* Always on a free invoice, so the reason prints even when there
-                is no labor to take off. */}
+            {/* A free invoice names its reason above the $0.00 Total, no amount. */}
             {noCharge && (
               <div className="doc-trow">
                 <span className="doc-tl">{noChargeLineLabel(doc.noChargeReason as NoChargeReason)}</span>
-                {noChargeCents > 0 && <span className="doc-tv">−{formatCents(noChargeCents)}</span>}
               </div>
             )}
             {/* Nothing is sold on a no-charge invoice, so it carries no tax line. */}
