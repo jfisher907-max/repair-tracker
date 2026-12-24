@@ -11,6 +11,7 @@ import { buildInvoiceSnapshot, formatTaxRate, statusChipClass } from '@/lib/bill
 import { effectiveTaxRateBp } from '@/lib/calc'
 import { buildAuthorizationTrail, isOverApproval, loadJobAuthorization } from '@/lib/authorization'
 import { buildInvoiceEmail } from '@/lib/invoice-email'
+import { invoiceReportName, loadInvoiceReport, type InvoiceReport } from '@/lib/invoice-report'
 import { invoiceChipStatus, invoiceStatusText, isNoChargeInvoice } from '@/lib/no-charge'
 import { EmailButton, EmailCard } from '@/components/EmailHandoff'
 import { PAYMENT_METHODS, recordPayment, syncJobPayment } from '@/lib/payments'
@@ -56,6 +57,8 @@ export default function InvoiceDetailPage({ params }: { params: Promise<{ id: st
   const [customerEmail, setCustomerEmail] = useState<string | null>(null)
   /** Whether the customer's link offers Pay by card right now. */
   const [cardOffered, setCardOffered] = useState(false)
+  /** The job's inspection report, when the customer's link shows one (lib/invoice-report). */
+  const [report, setReport] = useState<InvoiceReport | null>(null)
   /** The Email button was tapped: show its card (and Undo). */
   const [emailOpened, setEmailOpened] = useState(false)
   /** ...and the email's text, copied or opened from it, marked a draft as
@@ -90,7 +93,7 @@ export default function InvoiceDetailPage({ params }: { params: Promise<{ id: st
     // Every payment on the JOB counts toward this invoice — invoices are
     // whole-job snapshots, so a deposit or a payment on a prior (now void)
     // invoice belongs to this one too (mirrors SQL invoice_paid_cents).
-    const [{ data: s }, paysRes, custRes, actRes] = await Promise.all([
+    const [{ data: s }, paysRes, custRes, actRes, rep] = await Promise.all([
       supabase.from('settings').select('*').single(),
       loaded
         ? supabase.from('payments').select('*').eq('job_id', loaded.job_id).order('date')
@@ -99,6 +102,8 @@ export default function InvoiceDetailPage({ params }: { params: Promise<{ id: st
         ? supabase.from('customers').select('email').eq('id', loaded.customer_id).maybeSingle()
         : Promise.resolve({ data: null }),
       supabase.from('invoice_activity').select('invoice_id, kind, user_agent, at').eq('invoice_id', id).order('at'),
+      // The inspection report the customer's link shows, so the email carries it too.
+      loaded ? loadInvoiceReport(loaded.public_token) : Promise.resolve(null),
     ])
     lastLoadAt.current = Date.now()
     setInvoice(loaded)
@@ -106,6 +111,7 @@ export default function InvoiceDetailPage({ params }: { params: Promise<{ id: st
     setPayments(((paysRes.data as Payment[]) ?? []))
     setCustomerEmail((custRes.data as { email: string | null } | null)?.email ?? null)
     setActivity(actRes.error ? null : ((actRes.data as InvoiceActivity[]) ?? []))
+    setReport(rep)
   }, [id])
 
   useEffect(() => {
@@ -390,6 +396,7 @@ export default function InvoiceDetailPage({ params }: { params: Promise<{ id: st
     businessName: doc.business.name,
     businessPhone: doc.business.phone,
     link: publicUrl,
+    report: report ? { ...report, link: `${window.location.origin}/r/${report.token}` } : null,
   })
 
   async function patch(fields: Partial<Invoice>, alsoJob?: 'paid') {
@@ -884,6 +891,12 @@ export default function InvoiceDetailPage({ params }: { params: Promise<{ id: st
               setEmailMarkedSent(null)
             }}
           >
+            {/* The report goes out in this email (lib/invoice-report), so it needs no email of its own. */}
+            {report && (
+              <p className="text-sm">
+                {`Includes ${invoiceReportName(report)}${report.overall ? ` (${report.overall})` : ''}, with its link. No need to email the report separately.`}
+              </p>
+            )}
             {/* A no-charge invoice settles the moment it is sent, so its Undo shows while paid. */}
             {emailMarkedSent && (invoice.status === 'sent' || (noCharge && invoice.status === 'paid')) && (
               <div className="flex flex-wrap items-center gap-2">

@@ -10,7 +10,10 @@
 // (get_public_invoice), in the same words: the lines and their part conditions
 // on car paper, the totals, any payments to date, the balance, the notes for
 // the customer and the payment instructions. It carries nothing the link does
-// not: no costs, no profit, no tax-exemption note, no owner-only books.
+// not: no costs, no profit, no tax-exemption note, no owner-only books. When
+// the job has an inspection report the link shows, the email names it too,
+// with its overall line and its own link (lib/invoice-report), so the invoice
+// and the report go out in one email.
 //
 // The one thing the paper prints that the email leaves out is the AS 45.45.210
 // notice (Jake, 2026-12-24: "remove this statement from the email text"). The
@@ -78,6 +81,26 @@ export interface InvoiceEmailInput {
   businessPhone: string
   /** The customer's link, /i/<token>. */
   link: string
+  /** The job's inspection report, when its invoice link carries one
+   *  (lib/invoice-report): so the customer gets both in one email. */
+  report?: InvoiceEmailReport | null
+}
+
+/** The report as the email names it, with its own link (/r/<token>). */
+export interface InvoiceEmailReport {
+  docType: string | null
+  number: string | null
+  overall: string | null
+  link: string
+}
+
+/** The email's report paragraph: what it is, its overall line, its link. */
+function reportLines(r: InvoiceEmailReport): string[] {
+  const what = r.docType ? `${r.docType.toLowerCase()} report` : 'inspection report'
+  const out = [`Your ${what}${r.number ? ` ${r.number}` : ''} is ready too.`]
+  if (r.overall) out.push(`Overall: ${r.overall}`)
+  out.push(r.link)
+  return out
 }
 
 export interface InvoiceEmail {
@@ -169,6 +192,11 @@ export function buildInvoiceEmail(i: InvoiceEmailInput): InvoiceEmail {
     const how = i.paymentInstructions?.trim()
     if (how) out.push('', `Payment: ${how}`)
   }
+
+  // The inspection report on the same job, in the same email (Jake,
+  // 2026-12-24): the one the invoice's link shows, with its own link so it can
+  // be opened or passed on by itself.
+  if (i.report) out.push('', ...reportLines(i.report))
 
   out.push('', 'Questions? Just reply to this email.', '', 'Thanks,', business)
   const phone = i.businessPhone.trim()

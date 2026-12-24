@@ -24,6 +24,7 @@ import SharedPhotos from '@/components/public/SharedPhotos'
 import TipPicker from '@/components/public/TipPicker'
 import { lineOf, marksOf, type AircraftSnapshot, type ServiceLine } from '@/lib/service-line'
 import { isNoChargeReason } from '@/lib/no-charge'
+import { invoiceReportName, loadInvoiceReport, type InvoiceReport } from '@/lib/invoice-report'
 import type { AuthorizationEntry, DocLine } from '@/lib/types'
 
 interface PublicInvoice {
@@ -94,8 +95,8 @@ export default function PublicInvoicePage({ params }: { params: Promise<{ token:
   const [tipPick, setTipPick] = useState<TipPick>({ kind: 'none' })
   /** The tip on the payment they just came back from, to thank them for it. */
   const [tipThanks, setTipThanks] = useState<number | null>(null)
-  /** The job's pre-buy report link, when it has a final, shared one (0067). */
-  const [reportToken, setReportToken] = useState<string | null>(null)
+  /** The job's inspection report, when it has a final, shared one (0067; lib/invoice-report). */
+  const [report, setReport] = useState<InvoiceReport | null>(null)
   const [paying, setPaying] = useState(false)
   const [payError, setPayError] = useState<string | null>(null)
 
@@ -156,12 +157,7 @@ export default function PublicInvoicePage({ params }: { params: Promise<{ token:
       () => {},
       () => {},
     )
-    supabase.rpc('get_invoice_inspection_token', { token }).then(
-      ({ data, error }) => {
-        if (!error && typeof data === 'string') setReportToken(data)
-      },
-      () => {},
-    )
+    void loadInvoiceReport(token).then(setReport)
   }, [token, invoiceRead])
 
   // Back from Checkout: confirm with Stripe directly (the webhook can land
@@ -355,12 +351,25 @@ export default function PublicInvoicePage({ params }: { params: Promise<{ token:
           )}
         </div>
       )}
-      {reportToken && (
-        <div className="no-print px-4 py-3 text-center" style={{ background: '#f4f5f8' }}>
-          <a href={`/r/${reportToken}`} className="font-semibold" style={{ color: '#1f4f73' }}>
-            View the inspection report →
-          </a>
-        </div>
+      {/* The job's inspection report, sent with the invoice (lib/invoice-report):
+          what it is and its overall line, then its own link. */}
+      {report && (
+        <a
+          href={`/r/${report.token}`}
+          className="no-print flex items-center justify-between gap-3 px-4 py-3"
+          style={{ background: '#f4f5f8', color: '#1f4f73', minHeight: 56, borderBottom: '1px solid #dde1e8' }}
+          aria-label={`View ${invoiceReportName(report)}`}
+        >
+          <span className="min-w-0">
+            <span className="block font-semibold">{invoiceReportName(report)}</span>
+            {report.overall && (
+              <span className="block text-sm" style={{ color: '#4a5468' }}>
+                {`Overall: ${report.overall}`}
+              </span>
+            )}
+          </span>
+          <span className="shrink-0 font-semibold">View the report →</span>
+        </a>
       )}
       <SharedPhotos token={token} kind="invoice" title="The work" />
       <DocView doc={doc} />
