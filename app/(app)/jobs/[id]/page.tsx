@@ -37,6 +37,8 @@ import {
   setCoreOutcome,
 } from '@/lib/cores'
 import JobPhotos from '@/components/JobPhotos'
+import PartsPriceBreakdown from '@/components/PartsPriceBreakdown'
+import { partsBreakdown } from '@/lib/parts-breakdown'
 import JobInspection, { StartInspection } from '@/components/JobInspection'
 import JobTimeCard from '@/components/JobTimeCard'
 import WorkPerformedCard, { type WorkSaved } from '@/components/WorkPerformedCard'
@@ -210,6 +212,10 @@ export default function JobDetailPage({ params }: { params: Promise<{ id: string
     tiers: [],
   })
   const [samples, setSamples] = useState<WalkInSample[]>([])
+  /** Walk-in prices sitting on the estimate lines these parts came from, by
+   *  quote line id: making a job from an estimate leaves them behind. */
+  const [quoteWalkIns, setQuoteWalkIns] = useState<Record<string, number>>({})
+  const [quoteWalkInsFailed, setQuoteWalkInsFailed] = useState(false)
 
   /**
    * What the shop's own rule proposes for the part being added or edited -
@@ -298,7 +304,28 @@ export default function JobDetailPage({ params }: { params: Promise<{ id: string
       // Tips (0048). Not payments: they change nothing owed on this page.
       supabase.from('tips').select('*').eq('job_id', id).order('date').order('created_at'),
     ])
-    setLines((linesRes.data as PartLine[]) ?? [])
+    const partRows = (linesRes.data as PartLine[]) ?? []
+    // Read before the parts are shown, so the price breakdown never flashes
+    // "no walk-in price" at a part whose price is on the estimate.
+    const quoteLineIds = partRows
+      .filter((l) => l.quote_line_id && l.unit_retail_cents == null)
+      .map((l) => l.quote_line_id as string)
+    if (quoteLineIds.length) {
+      const { data: ql, error: qlErr } = await supabase
+        .from('quote_lines')
+        .select('id, unit_retail_cents')
+        .in('id', quoteLineIds)
+        .not('unit_retail_cents', 'is', null)
+      const found: Record<string, number> = {}
+      for (const q of (ql as { id: string; unit_retail_cents: number }[]) ?? [])
+        found[q.id] = q.unit_retail_cents
+      setQuoteWalkIns(found)
+      setQuoteWalkInsFailed(!!qlErr)
+    } else {
+      setQuoteWalkIns({})
+      setQuoteWalkInsFailed(false)
+    }
+    setLines(partRows)
     const recs = (receiptsRes.data as Receipt[]) ?? []
     setReceipts(recs)
     setStoreSuggestions(settingsRes.data?.store_suggestions ?? [])
@@ -599,6 +626,12 @@ export default function JobDetailPage({ params }: { params: Promise<{ id: string
   const awaitingChargedCents = awaitingLines.reduce((s, l) => s + l.line_charge_total_cents, 0)
   const billedLines = lines.filter((l) => l.on_invoice !== false)
   const shopCostLines = lines.filter((l) => l.on_invoice === false)
+  /** Cost, walk-in and charge for the foot of the Parts list. Owner only. */
+  const breakdown = partsBreakdown(lines, {
+    quoteWalkIns,
+    overrideCents: job.parts_charged_override_cents,
+    noCharge,
+  })
   /** Uploaded but never saved: it can be finished instead of re-shot. */
   const receiptsWithLines = new Set(lines.map((l) => l.receipt_id).filter(Boolean))
   const isUnfinished = (r: Receipt) => !r.saved_at && !receiptsWithLines.has(r.id)
@@ -1473,6 +1506,17 @@ export default function JobDetailPage({ params }: { params: Promise<{ id: string
     }, 60)
   }
 
+  /** From the price breakdown: opens a part's form with the cursor already in
+   *  its walk-in box. After startEditLine's own scroll has begun. */
+  function addWalkIn(lineId: string) {
+    const l = lines.find((x) => x.id === lineId)
+    if (!l) return
+    startEditLine(l)
+    setTimeout(() => {
+      document.getElementById('part-walkin')?.focus({ preventScroll: true })
+    }, 80)
+  }
+
   // The part form. One form adds a part and edits one, and it is drawn in one
   // of two places: under the part being edited, or under the whole list for a
   // new part. So it is built once here and placed in the Parts card below.
@@ -1633,6 +1677,7 @@ export default function JobDetailPage({ params }: { params: Promise<{ id: string
                       className="input"
                       inputMode="decimal"
                       placeholder="Walk-in $"
+                      id="part-walkin"
                       aria-label="O'Reilly walk-in price per unit"
                       value={draft.unit_retail}
                       onChange={(e) => setDraft({ ...draft, unit_retail: e.target.value })}
@@ -2408,6 +2453,19 @@ export default function JobDetailPage({ params }: { params: Promise<{ id: string
         {/* A new part: the form sits under the whole list. Editing one opens
             the same form under that part instead (partForm, built above). */}
         {!editingShown && partForm}
+
+        {/* His cost, O'Reilly's walk-in and what he charges, on the same parts
+            (2026-12-24). An aircraft part rarely has a walk-in price, so there
+            it shows only once one has been saved. */}
+        {(serviceLine !== 'aviation' || breakdown.compared > 0) && (
+          <PartsPriceBreakdown
+            data={breakdown}
+            noCharge={noCharge}
+            quoteReadFailed={quoteWalkInsFailed}
+            quoteWord={paper.quoteLower}
+            onAddWalkIn={addWalkIn}
+          />
+        )}
       </div>
 
       {/* Photos: under Parts since the 2026-11 phone sweep — parts are
