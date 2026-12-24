@@ -160,9 +160,9 @@ export function printsRepairActNotice(line: ServiceLine): boolean {
   return line === 'automotive'
 }
 
-/** AS 45.45.210: printed conspicuously on the invoice, word for word. Here so
- *  the printed invoice (DocView) and the emailed one (lib/invoice-email) carry
- *  the one sentence. */
+/** AS 45.45.210: printed conspicuously on the invoice, word for word: the
+ *  paper and the customer's link (DocView). Not in the email text, on Jake's
+ *  ask (2026-12-24); the email sends the link, which prints it. */
 export const REPAIR_ACT_NOTICE =
   'Motor vehicle repair trade practices are regulated by Alaska Statutes 45.45.130 - 45.45.240, administered by the Alaska Department of Law.'
 

@@ -9,9 +9,13 @@
 // It carries what the invoice itself prints and the customer's link shows
 // (get_public_invoice), in the same words: the lines and their part conditions
 // on car paper, the totals, any payments to date, the balance, the notes for
-// the customer, the payment instructions and the AS 45.45.210 notice. It
-// carries nothing the link does not: no costs, no profit, no tax-exemption
-// note, no owner-only books.
+// the customer and the payment instructions. It carries nothing the link does
+// not: no costs, no profit, no tax-exemption note, no owner-only books.
+//
+// The one thing the paper prints that the email leaves out is the AS 45.45.210
+// notice (Jake, 2026-12-24: "remove this statement from the email text"). The
+// statute asks for it on the invoice, and the invoice still prints it: the
+// paper and the link the email sends (DocView), word for word.
 //
 // The figures are the invoice's own frozen snapshot, never recomputed from the
 // job (an invoice is immutable once sent). "Paid to date" is every payment on
@@ -24,9 +28,7 @@ import { formatTaxRate } from './billing'
 import { forWhatText, greetingFor, lineNameText, lineText, mailtoHref, qtyText } from './mailto'
 import {
   CONDITION_LABEL,
-  REPAIR_ACT_NOTICE,
   needsPartConditions,
-  printsRepairActNotice,
   serviceMarkText,
   type ServiceLine,
   type ServiceMarks,
@@ -168,8 +170,6 @@ export function buildInvoiceEmail(i: InvoiceEmailInput): InvoiceEmail {
     if (how) out.push('', `Payment: ${how}`)
   }
 
-  // The motor-vehicle notice the invoice prints (AS 45.45.210): car paper only.
-  if (printsRepairActNotice(i.serviceLine)) out.push('', REPAIR_ACT_NOTICE)
   out.push('', 'Questions? Just reply to this email.', '', 'Thanks,', business)
   const phone = i.businessPhone.trim()
   if (phone) out.push(phone)
