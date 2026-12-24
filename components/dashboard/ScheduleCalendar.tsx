@@ -1,6 +1,5 @@
 'use client'
 
-import Link from 'next/link'
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react'
 import JobRow from '@/components/JobRow'
 import type { JobWithContext } from '@/lib/data'
@@ -11,7 +10,7 @@ import { plural, shortDate } from './format'
    job.date (lib/date.ts). Nothing goes through toISOString. */
 const DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
 const DOW_LONG = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
-/** How far "Coming up" looks. */
+/** How far ahead the closed header looks for the next car. */
 const AHEAD_DAYS = 14
 /** Chips a desktop cell shows before "+n". */
 const DESKTOP_CHIPS = 2
@@ -64,7 +63,8 @@ interface Cell {
  * A scheduled or in-progress job sits on its job.date — the day the car is
  * dropped off (0043). A done job that is not paid marks its promised_date
  * with an ember dot: the pick-up the customer was told about. Tapping a day
- * lists it below; with nothing selected the list is the next two weeks.
+ * lists it below. It sits on Home under the Scheduled list, so with nothing
+ * selected it repeats none of it, and its rows carry no money.
  */
 // Whether the calendar is open sticks per device (owner, 2026-09-12: "have the
 // calendar collapsable"). Same shape as the ledger's switch: the browser's
@@ -392,17 +392,17 @@ export default function ScheduleCalendar({ jobs, now }: { jobs: JobWithContext[]
             <div className="cal-list-head">
               <h3 className="cal-label">{dayHeading(selected)}</h3>
               <button type="button" className="btn btn-sm cal-btn" onClick={() => setSelected(null)}>
-                Coming up
+                Clear
               </button>
             </div>
             {dayBooked.map((it) => (
-              <JobRow key={it.job.id} item={it} />
+              <JobRow key={it.job.id} item={it} showMoney={false} />
             ))}
             {dayPromised.length > 0 && (
               <>
                 <p className="cal-sub">Pick-up promised</p>
                 {dayPromised.map((it) => (
-                  <JobRow key={it.job.id} item={it} />
+                  <JobRow key={it.job.id} item={it} showMoney={false} />
                 ))}
               </>
             )}
@@ -411,41 +411,7 @@ export default function ScheduleCalendar({ jobs, now }: { jobs: JobWithContext[]
             )}
           </>
         ) : (
-          <>
-            <div className="cal-list-head">
-              <h3 className="cal-label">Coming up</h3>
-              <span className="cal-sub">next {AHEAD_DAYS} days</span>
-            </div>
-            {comingUp.map((it) => (
-              <JobRow key={it.job.id} item={it} />
-            ))}
-            {comingUp.length === 0 && (
-              <p className="cal-empty">
-                Nothing booked in the next two weeks
-                {afterHorizon ? (
-                  <>
-                    ; next is <span className="wnt-id">{afterHorizon.job.job_number}</span> · {shortDate(afterHorizon.job.date)}.
-                  </>
-                ) : (
-                  '.'
-                )}
-              </p>
-            )}
-          </>
-        )}
-        {waiting.length > 0 && (
-          <p className="cal-waiting">
-            {waiting.length} waiting on a drop-off from earlier:{' '}
-            {waiting.map((it, i) => (
-              <span key={it.job.id} className="cal-waiting-item">
-                <Link href={`/jobs/${it.job.id}`} className="wnt-id">
-                  {it.job.job_number}
-                </Link>{' '}
-                · {shortDate(it.job.date)}
-                {i < waiting.length - 1 ? ', ' : ''}
-              </span>
-            ))}
-          </p>
+          <p className="cal-empty">Tap a day to see its drop-offs.</p>
         )}
       </div>
       </div>

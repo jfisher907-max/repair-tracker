@@ -323,7 +323,8 @@ export const PLACES: Place[] = [
   { href: '/hangar/history', label: 'Hangar history', icon: 'recent', words: 'hangar history sessions', pinned: true },
   { href: '/hangar/reports', label: 'Hangar reports', icon: 'reports', words: 'hangar reports billing', pinned: true },
   { href: '/settings', label: 'Settings', icon: 'settings', words: 'settings rates alerts documents restore deleted', pinned: true },
-  { href: '/dashboard', label: 'Home', icon: 'home', words: 'home dashboard today', pinned: false },
+  // The view is named: plain /dashboard does not leave ?view=money (AppShell's HOME).
+  { href: '/dashboard?view=today', label: 'Home', icon: 'home', words: 'home dashboard today', pinned: false },
   { href: '/dashboard?view=money', label: 'Money', icon: 'reports', words: 'money figures profit collected billed tiles', pinned: false },
   { href: '/jobs', label: 'Jobs', icon: 'jobs', words: 'jobs work', pinned: false },
   { href: '/customers', label: 'People', icon: 'people', words: 'people customers', pinned: false },

@@ -70,7 +70,18 @@ export default function ActionLane({
   aiKeyExpiresAt = null,
   now = new Date(),
   listed = [],
+  phoneListed = [],
+  failed = [],
+  showMoney = true,
 }: {
+  /** False on Home, which shows no dollar amounts: every door keeps its count
+   *  and its words and loses its figure. Money shows them. */
+  showMoney?: boolean
+  /** Doors a phone leaves out because Home lists their records there
+   *  (Waiting on you). A monitor has no such list, so it keeps the doors. */
+  phoneListed?: readonly string[]
+  /** Doors whose records could not be read: they say so, never "nothing". */
+  failed?: readonly string[]
   /**
    * The Follow-ups door's figures. undefined while they load; null when the
    * read failed, which the door says in words: a failed read is never shown
@@ -189,7 +200,7 @@ export default function ActionLane({
       n: f.booked.jobs,
       label: 'Scheduled',
       title:
-        f.booked.cents > 0 ? (
+        showMoney && f.booked.cents > 0 ? (
           <>
             Scheduled <span className="money">{money(f.booked.cents)}</span>
           </>
@@ -204,7 +215,7 @@ export default function ActionLane({
       n: billingCount,
       label: 'Billing',
       title:
-        f.unpaid > 0 ? (
+        showMoney && f.unpaid > 0 ? (
           <>
             {/* f.unpaid is before tax (the books' basis); an invoice's tax
                 line is on top of it, so the figure says so. */}
@@ -246,7 +257,7 @@ export default function ActionLane({
       n: followUps ? followUps.open + followUps.due : 0,
       label: 'Follow-ups',
       title:
-        followUps && followUps.cents > 0 ? (
+        showMoney && followUps && followUps.cents > 0 ? (
           <>
             Follow-ups <span className="money">{money(followUps.cents)}</span>
           </>
@@ -271,7 +282,7 @@ export default function ActionLane({
   ]
   // A quote out is a customer who has not answered yet; the door only exists
   // while there is one to chase.
-  if (billing.openQuotes > 0) {
+  if (billing.openQuotes > 0 || failed.includes('Quotes')) {
     doors.push({
       href: '/jobs?tab=quotes',
       n: billing.openQuotes,
@@ -313,11 +324,17 @@ export default function ActionLane({
       title: (
         <>
           Taxes{' '}
-          {!paidInFull && <span className="money">{differ ? `up to ${money(amount)}` : money(amount)}</span>}
+          {showMoney && !paidInFull && (
+            <span className="money">{differ ? `up to ${money(amount)}` : money(amount)}</span>
+          )}
         </>
       ),
       sub: `${period} · ${
-        paidInFull ? 'paid, not marked filed · ' : paid > 0 ? `${money(paid)} paid, rest ` : ''
+        paidInFull
+          ? 'paid, not marked filed · '
+          : paid > 0
+            ? `${showMoney ? money(paid) : 'part'} paid, rest `
+            : ''
       }${when}`,
       edge: taxes.edge,
     })
@@ -397,6 +414,12 @@ export default function ActionLane({
     })
   }
 
+  for (const d of doors) {
+    if (!failed.includes(d.label)) continue
+    d.sub = 'could not be read'
+    if (d.edge === 'idle') d.edge = 'wait'
+  }
+
   // Requests and Follow-ups are the exception to both rules, and are always
   // here. Neither has a tab on the phone: the Requests door is the way to the
   // Requests page and to the Share button on it, and leaving it out whenever
@@ -416,7 +439,7 @@ export default function ActionLane({
         <Link
           key={d.label}
           href={d.href}
-          className={`lane-door edge-${d.edge}`}
+          className={`lane-door edge-${d.edge}${phoneListed.includes(d.label) ? ' is-listed' : ''}`}
           style={{ '--t': i } as CSSProperties}
         >
           <span className={`lane-n${d.n === 0 ? ' is-zero' : ''}`}>{d.n}</span>

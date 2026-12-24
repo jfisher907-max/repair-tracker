@@ -25,11 +25,14 @@ const stripeColors: Record<string, string> = {
  * edge and chip say where it is in the shop — "scheduled" (sky) or "in
  * progress" (gold) — instead of "unpaid", and its money is the booked total in
  * the neutral colour. A done job keeps the payment status edge and chip.
+ *
+ * `showMoney={false}` is Home's row (owner, 2026-12-24: customers walk past
+ * the monitor): no amount, and a done job says "done", not who still owes.
  */
-export default function JobRow({ item }: { item: JobWithContext }) {
+export default function JobRow({ item, showMoney = true }: { item: JobWithContext; showMoney?: boolean }) {
   const { job, vehicle, customer, totals } = item
   const booked = isBookedJob(job)
-  const edgeKey = booked ? job.stage : job.payment_status
+  const edgeKey = booked ? job.stage : showMoney ? job.payment_status : 'done'
   /** AOG / Nights & weekends on aircraft work (0065); null on everything else. */
   const mark = lineOf(vehicle) === 'aviation' ? serviceMarkText(job) : null
   return (
@@ -64,18 +67,22 @@ export default function JobRow({ item }: { item: JobWithContext }) {
         {/* The job's charge BEFORE sales tax (job_totals.total_charged_cents):
             an invoice adds its tax line on top, so say so rather than let a
             scheduled job read 5% under the bill it will get. */}
-        <div className="money font-semibold">
-          {formatCents(totals?.total_charged_cents)}
-          <span className="ml-1 text-[0.65rem] font-normal" style={{ color: 'var(--text3)' }}>
-            before tax
-          </span>
-        </div>
+        {showMoney && (
+          <div className="money font-semibold">
+            {formatCents(totals?.total_charged_cents)}
+            <span className="ml-1 text-[0.65rem] font-normal" style={{ color: 'var(--text3)' }}>
+              before tax
+            </span>
+          </div>
+        )}
         {booked ? (
           job.stage === 'scheduled' ? (
             <span className="chip chip-booked">scheduled</span>
           ) : (
             <span className="chip chip-open">in progress</span>
           )
+        ) : !showMoney ? (
+          <span className="chip chip-draft">done</span>
         ) : isNoChargeJob(job) ? (
           // Settled at $0 (0081): "paid" would say money came in.
           <span className="chip chip-paid">no charge</span>

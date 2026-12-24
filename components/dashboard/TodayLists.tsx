@@ -15,8 +15,12 @@ import { plural, shortDate } from './format'
  * selections in menus to get to the information I want").
  *
  * The lane above used to be a row of doors: a count, and a tap to the list
- * that held the thing. These two sections are the things themselves, each one
- * tap from Home: what is on the bench, and what is waiting on him.
+ * that held the thing. These sections are the things themselves, each one tap
+ * from Home: the current jobs, the scheduled ones, and (on a phone, and on
+ * Money) what is waiting on him.
+ *
+ * Home shows no dollar amounts (owner, 2026-12-24: "I frequently have
+ * customers walk by my monitor and I'd rather not publish my money numbers").
  *
  * Presentational, like the rest of the board. Everything arrives as props so
  * a throwaway route can render it from fixtures.
@@ -102,44 +106,44 @@ function localIso(d: Date): string {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`
 }
 
+/** "Fri, Jan 1" from a YYYY-MM-DD, local time. */
+function dayWords(iso: string): string {
+  const d = new Date(`${iso}T00:00:00`)
+  if (Number.isNaN(d.getTime())) return iso
+  return d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })
+}
+
 /* ------------------------------------------------------------------ */
-/* On the bench                                                        */
+/* Current jobs                                                        */
 /* ------------------------------------------------------------------ */
 
 /**
  * Work in progress, with the three things done to a job all day on the card:
  * the clock, a part, a receipt; and, until it has one, a reminder to record
- * the mileage. Below it, anything booked whose drop-off day has arrived and
- * has not been started.
+ * the mileage.
  */
-export function Bench({
+export function CurrentJobs({
   jobs,
-  now,
   onJobPatch,
 }: {
   jobs: JobWithContext[]
-  now: Date
   /** Saves a clock start or stop. Absent on a fixture route: the clock button is left off. */
   onJobPatch?: (jobId: string, patch: Partial<Job>) => Promise<void>
 }) {
-  const today = localIso(now)
   const working = jobs
     .filter((it) => it.job.stage === 'in_progress')
     // The job with the clock running is the one in his hands: it goes first.
     .sort((a, b) => Number(!!b.job.clock_started_at) - Number(!!a.job.clock_started_at) || (a.job.date < b.job.date ? -1 : 1))
-  const arrived = jobs
-    .filter((it) => it.job.stage === 'scheduled' && it.job.date <= today)
-    .sort((a, b) => (a.job.date < b.job.date ? -1 : 1))
 
   return (
     <section className="today-sec bench" aria-labelledby="bench-title">
       <div className="today-head">
         <h2 id="bench-title" className="section-title">
-          On the bench{working.length > 0 ? ` · ${working.length}` : ''}
+          Current jobs{working.length > 0 ? ` · ${working.length}` : ''}
         </h2>
       </div>
 
-      {working.length === 0 && arrived.length === 0 && (
+      {working.length === 0 && (
         <div className="card today-empty">
           Nothing in progress. A job shows here once it is marked In progress.
         </div>
@@ -198,35 +202,92 @@ export function Bench({
           </div>
         )
       })}
+    </section>
+  )
+}
 
-      {arrived.map((it) => {
-        const { job, vehicle, customer } = it
-        const waited = calendarDays(job.date, today)
+/* ------------------------------------------------------------------ */
+/* Scheduled                                                           */
+/* ------------------------------------------------------------------ */
+
+/** Scheduled jobs listed before the rest becomes a link to the Jobs list. */
+const SCHEDULED_SHOWN = 6
+
+/**
+ * Every booked job, soonest drop-off first. One whose day has passed without
+ * being started sorts to the top by its date and says how long it has waited.
+ */
+export function ScheduledJobs({ jobs, now }: { jobs: JobWithContext[]; now: Date }) {
+  const today = localIso(now)
+  const booked = jobs
+    .filter((it) => it.job.stage === 'scheduled')
+    .sort((a, b) =>
+      a.job.date !== b.job.date
+        ? a.job.date < b.job.date
+          ? -1
+          : 1
+        : a.job.job_number < b.job.job_number
+          ? -1
+          : 1,
+    )
+  const more = booked.length - SCHEDULED_SHOWN
+
+  return (
+    <section className="today-sec scheduled" aria-labelledby="scheduled-title">
+      <div className="today-head">
+        <h2 id="scheduled-title" className="section-title">
+          Scheduled{booked.length > 0 ? ` · ${booked.length}` : ''}
+        </h2>
+      </div>
+
+      {booked.length === 0 && <div className="card today-empty">Nothing scheduled.</div>}
+
+      {booked.slice(0, SCHEDULED_SHOWN).map(({ job, vehicle, customer }) => {
+        const late = job.date < today
+        const ahead = late ? 0 : calendarDays(today, job.date)
+        const mark = lineOf(vehicle) === 'aviation' ? serviceMarkText(job) : null
         return (
           <Link
             key={job.id}
             href={`/jobs/${job.id}`}
             className="card flex items-center gap-3 !py-3"
-            style={{ borderLeft: `var(--edge-width) solid ${EDGE.info}` }}
+            style={{ borderLeft: `var(--edge-width) solid ${late ? EDGE.wait : EDGE.info}` }}
           >
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-baseline gap-2">
                 <span className="wnt-id text-xs">{job.job_number}</span>
                 <span className="text-xs" style={{ color: 'var(--text3)' }}>
-                  {job.date === today ? 'booked for today' : `booked ${shortDate(job.date)}`}
+                  {dayWords(job.date)}
                 </span>
+                {mark && (
+                  <span className="chip" style={{ background: 'var(--bg3)', color: 'var(--accent2)' }}>
+                    {mark}
+                  </span>
+                )}
               </div>
               <div className="truncate font-semibold">{job.title}</div>
               <div className="truncate text-sm" style={{ color: 'var(--text2)' }}>
                 {customer?.name ?? 'Unknown customer'} · {vehicleLabel(vehicle)}
               </div>
             </div>
-            <span className="chip chip-booked flex-none">
-              {waited === 0 ? 'not started' : `waiting ${plural(waited, 'day')}`}
+            <span className={`chip ${late ? 'chip-open' : 'chip-booked'} flex-none`}>
+              {late
+                ? `waiting ${plural(calendarDays(job.date, today), 'day')}`
+                : ahead === 0
+                  ? 'today'
+                  : ahead === 1
+                    ? 'tomorrow'
+                    : `in ${ahead} days`}
             </span>
           </Link>
         )
       })}
+
+      {more > 0 && (
+        <Link href="/jobs?status=scheduled" className="today-more">
+          {`${more} more scheduled →`}
+        </Link>
+      )}
     </section>
   )
 }
@@ -251,6 +312,9 @@ interface Row {
  * Everything that needs a hand, as the records themselves, most pressing
  * first: a customer who wrote in, finished work with no bill, invoices out,
  * quotes with no answer.
+ *
+ * It names who owes, so on Home only a phone shows it (`phoneOnly`), and
+ * without the amounts; Money has the whole list at every size.
  */
 export function Waiting({
   requests,
@@ -259,7 +323,13 @@ export function Waiting({
   quotes,
   paidByJob,
   now,
+  showMoney = true,
+  phoneOnly = false,
 }: {
+  /** False on Home: the rows without their amounts. */
+  showMoney?: boolean
+  /** Leaves the list off anything wider than the phone layout. */
+  phoneOnly?: boolean
   requests: Loaded<NewRequest>
   toInvoice: JobWithContext[]
   invoices: Loaded<OpenInvoice>
@@ -409,7 +479,7 @@ export function Waiting({
   const total = groups.reduce((s, g) => s + g.rows.length + (g.more?.n ?? 0), 0)
 
   return (
-    <section className="today-sec waiting" aria-labelledby="waiting-title">
+    <section className={`today-sec waiting${phoneOnly ? ' is-phone' : ''}`} aria-labelledby="waiting-title">
       <div className="today-head">
         <h2 id="waiting-title" className="section-title">
           Waiting on you{total > 0 ? ` · ${total}` : ''}
@@ -434,7 +504,7 @@ export function Waiting({
                   </div>
                 </div>
                 <div className="flex-none text-right">
-                  {r.amount != null && <div className="money font-semibold">{r.amount}</div>}
+                  {showMoney && r.amount != null && <div className="money font-semibold">{r.amount}</div>}
                   {r.chip}
                 </div>
               </Link>

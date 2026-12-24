@@ -21,7 +21,15 @@ import EarnedBar from './EarnedBar'
 import MoneyLedger from './MoneyLedger'
 import MonthVsStrip from './MonthVsStrip'
 import ScheduleCalendar from './ScheduleCalendar'
-import { Bench, Waiting, type Loaded, type NewRequest, type OpenInvoice, type OpenQuote } from './TodayLists'
+import {
+  CurrentJobs,
+  ScheduledJobs,
+  Waiting,
+  type Loaded,
+  type NewRequest,
+  type OpenInvoice,
+  type OpenQuote,
+} from './TodayLists'
 import TrendTile, { type TrendScope } from './TrendTile'
 import { ageWords, daysSince, money, plural, shortDate } from './format'
 
@@ -57,23 +65,32 @@ function subscribeLedger(listener: () => void) {
 }
 
 /**
- * The doors Today's lists stand in for; the lane leaves them out. Scheduled
- * stays: it carries the booked money and leads to work booked further out
- * than the bench shows. Requests stays too, always (see ActionLane): Billing
- * and Quotes each have a tab to fall back on, and Requests has none.
+ * The doors each view's lists stand in for; the lane leaves them out.
+ *
+ * Home lists the scheduled jobs. It lists what is waiting on him on a phone
+ * only, so a monitor keeps the Billing and Quotes doors (counts, no money).
+ * Money lists everything waiting, and keeps the Scheduled door for the booked
+ * money on it. Requests stays always (see ActionLane): it has no tab.
  */
-const LISTED_ON_TODAY = ['Billing', 'Quotes'] as const
+const LISTED_ON_HOME = ['Scheduled'] as const
+const LISTED_ON_A_PHONE = ['Billing', 'Quotes'] as const
+const LISTED_ON_MONEY = ['Billing', 'Quotes'] as const
 
 /**
  * The shop board. Presentational: everything it shows comes in as props, so a
  * throwaway route can render it with fixture data. It owns only the year
  * select and whether the ledger is open.
  *
- * Two views on a phone (owner, 2026-11-16), switched by the URL so a link can
- * name either: Today is the work itself (on the bench, waiting on him, the
- * calendar, recent jobs) and Money is the figures (the tiles, the ledger, the
- * month chart). A desk has the room for both, so there the switch is hidden
- * and the board shows everything, Today's lists first.
+ * Two views (owner, 2026-11-16), switched by the URL so a link can name
+ * either: Today is the work (the two start cards, current jobs, scheduled
+ * jobs, the calendar, recent jobs) and Money is the figures (the tiles, the
+ * ledger, the month chart, who owes what).
+ *
+ * TODAY SHOWS NO DOLLAR AMOUNTS, at any width (owner, 2026-12-24: "I
+ * frequently have customers walk by my monitor and I'd rather not publish my
+ * money numbers"). A desk used to show both halves at once; it now shows one
+ * at a time like the phone. Money is left out of the page, not hidden by CSS,
+ * so nothing added to Today may render a figure: pass `showMoney={false}`.
  */
 export default function DashboardView({
   rows,
@@ -97,7 +114,7 @@ export default function DashboardView({
 }: {
   /** The Follow-ups door: undefined = loading; null = the read failed. */
   followUps?: FollowUpCounts | null
-  /** Which half a phone shows. A desk shows both. */
+  /** Which half is on screen. Today carries no money. */
   view?: 'today' | 'money'
   /** Unanswered requests, for Today's list. undefined = loading; null = the read failed. */
   requests?: Loaded<NewRequest>
@@ -193,11 +210,8 @@ export default function DashboardView({
     [rows],
   )
 
-  const scopedJobs = useMemo(
-    () => (year === 'all' ? rows.jobs : rows.jobs.filter((it) => Number(it.job.date.slice(0, 4)) === year)),
-    [rows, year],
-  )
-  const recent = scopedJobs.slice(0, 6)
+  // Finished jobs only: the current and the scheduled ones are listed above.
+  const recent = useMemo(() => rows.jobs.filter((it) => !isBookedJob(it.job)).slice(0, 6), [rows])
 
   // Today's lists read every job and every payment, whatever year the money
   // figures are showing: work on the bench and a bill unpaid are about now.
@@ -207,6 +221,15 @@ export default function DashboardView({
     for (const p of rows.payments) m.set(p.job_id, (m.get(p.job_id) ?? 0) + p.amount_cents)
     return m
   }, [rows])
+
+  const onMoney = view === 'money'
+  // On a monitor the lane is the only word on these, so a list that could not
+  // be read has to say so there too.
+  const failed = [
+    requests === null ? 'Requests' : '',
+    openInvoices === null ? 'Billing' : '',
+    openQuotes === null ? 'Quotes' : '',
+  ].filter(Boolean)
 
   const today = now.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' })
   const yearWords = year === 'all' ? 'all time' : year === thisYear ? 'this year' : String(year)
@@ -300,36 +323,39 @@ export default function DashboardView({
           <div className="board-eyebrow">{today}</div>
           <h1>{businessName || 'Dashboard'}</h1>
         </div>
-        <div className="board-tools">
-          <label className="sr-only" htmlFor="dash-year">
-            Year
-          </label>
-          <select
-            id="dash-year"
-            className="select board-year"
-            value={String(year)}
-            onChange={(e) => setYear(e.target.value === 'all' ? 'all' : Number(e.target.value))}
-          >
-            <option value="all">All time</option>
-            {years.map((y) => (
-              <option key={y} value={y}>
-                {y}
-              </option>
-            ))}
-          </select>
-          <Link href="/quotes/new" className="btn">
-            + New Quote
-          </Link>
-          <Link href="/jobs/new" className="btn btn-primary">
-            + New Job
-          </Link>
-        </div>
+        {/* The year scopes the money figures, so it is Money's control. Today
+            starts work from its two cards instead of buttons up here. */}
+        {onMoney && (
+          <div className="board-tools">
+            <label className="sr-only" htmlFor="dash-year">
+              Year
+            </label>
+            <select
+              id="dash-year"
+              className="select board-year"
+              value={String(year)}
+              onChange={(e) => setYear(e.target.value === 'all' ? 'all' : Number(e.target.value))}
+            >
+              <option value="all">All time</option>
+              {years.map((y) => (
+                <option key={y} value={y}>
+                  {y}
+                </option>
+              ))}
+            </select>
+            <Link href="/quotes/new" className="btn">
+              + New Quote
+            </Link>
+            <Link href="/jobs/new" className="btn btn-primary">
+              + New Job
+            </Link>
+          </div>
+        )}
       </div>
 
       {/* Links, not buttons: the URL is the view, as on Jobs | Quotes. Both
           carry their value explicitly; a link that only drops a param does not
-          navigate from inside a static page. Hidden on a desk, which shows
-          both halves. */}
+          navigate from inside a static page. */}
       <nav className="seg-track board-switch" aria-label="Today or money">
         <Link
           href="/dashboard?view=today"
@@ -347,8 +373,23 @@ export default function DashboardView({
         </Link>
       </nav>
 
+      {/* The two ways work starts (owner, 2026-12-24: "cards to create a new
+          job and a new quote"). */}
+      {!onMoney && (
+        <nav className="starts" aria-label="Start something">
+          <Link href="/jobs/new" className="card start-card">
+            <b>+ New Job</b>
+            <span>Work you are taking in</span>
+          </Link>
+          <Link href="/quotes/new" className="card start-card">
+            <b>+ New Quote</b>
+            <span>Price it before it starts</span>
+          </Link>
+        </nav>
+      )}
+
       {/* Above the lists on purpose: an aircraft on the ground and a return
-          that is due outrank whatever is on the bench. */}
+          that is due outrank whatever is in progress. */}
       <ActionLane
         f={f}
         cores={cores}
@@ -361,151 +402,170 @@ export default function DashboardView({
         resaleCard={resaleCard}
         aiKeyExpiresAt={aiKeyExpiresAt}
         now={now}
-        listed={LISTED_ON_TODAY}
+        listed={onMoney ? LISTED_ON_MONEY : LISTED_ON_HOME}
+        phoneListed={onMoney ? undefined : LISTED_ON_A_PHONE}
+        failed={failed}
+        showMoney={onMoney}
       />
 
-      <Bench jobs={rows.jobs} now={now} onJobPatch={onJobPatch} />
-      <Waiting
-        requests={requests}
-        toInvoice={toInvoice}
-        invoices={openInvoices}
-        quotes={openQuotes}
-        paidByJob={paidByJob}
-        now={now}
-      />
+      {!onMoney && (
+        <>
+          <CurrentJobs jobs={rows.jobs} onJobPatch={onJobPatch} />
+          <ScheduledJobs jobs={rows.jobs} now={now} />
+          <Waiting
+            requests={requests}
+            toInvoice={toInvoice}
+            invoices={openInvoices}
+            quotes={openQuotes}
+            paidByJob={paidByJob}
+            now={now}
+            showMoney={false}
+            phoneOnly
+          />
+          {/* The drop-off calendar (owner, 2026-09-12). It reads every job,
+              not the year's: a booking is about a day, not a year of books. */}
+          <ScheduleCalendar jobs={rows.jobs} now={now} />
+        </>
+      )}
 
-      {/* The drop-off calendar (owner, 2026-09-12) sits right under the lane
-          on both layouts; on the desktop board it is a full-width row, so the
-          board scrolls — accepted. It reads every job, not the year's: a
-          booking is about a day, not a year of books. */}
-      <ScheduleCalendar jobs={rows.jobs} now={now} />
+      {onMoney && (
+        <>
+          <section className="board-tiles" aria-label={`${yearWords} so far`} key={String(year)}>
+            <TrendTile
+              label="Jobs"
+              kind="int"
+              total={f.count}
+              t={0}
+              trend={liveScope ? { scope: liveScope, pick: (m) => m.jobs } : undefined}
+              hint={`jobs done, dated ${yearWords}, paid or not`}
+            />
+            <TrendTile
+              label="Labor hours"
+              kind="hours"
+              total={f.hours}
+              t={1}
+              trend={liveScope ? { scope: liveScope, pick: (m) => m.hours } : undefined}
+              hint="hours sold on those jobs"
+            />
+            <TrendTile
+              label="Billed"
+              kind="money"
+              total={f.charged}
+              t={2}
+              trend={liveScope ? { scope: liveScope, pick: (m) => m.billed } : undefined}
+              hint="what the done work came to, before tax"
+            />
+            <TrendTile
+              label="Collected"
+              kind="money"
+              total={f.collected}
+              valueTone="in"
+              t={3}
+              trend={liveScope ? { scope: liveScope, pick: (m) => m.collected } : undefined}
+              hint="payments received, tax included"
+            />
+            <TrendTile
+              label="Parts spend"
+              kind="money"
+              total={f.partsSpend}
+              t={4}
+              wide
+              trend={liveScope ? { scope: liveScope, pick: (m) => m.partsSpend } : undefined}
+              hint="your cost when bought, counter tax in"
+            />
+            <TrendTile
+              label="Cash profit"
+              kind="money"
+              total={f.cashProfit}
+              valueTone={f.cashProfit >= 0 ? 'in' : 'owed'}
+              tone={f.cashProfit >= 0 ? 'ok' : 'stop'}
+              wide
+              lead="lead"
+              t={5}
+              sub={
+                <>
+                  of <b>{money(f.earned)}</b> earned on the work
+                </>
+              }
+              expandable={{ open: ledgerOpen, onToggle: toggleLedger, controls: LEDGER_ID, name: 'Ledger' }}
+              hint={cashHint}
+            >
+              <EarnedBar earned={f.earned} cashProfit={f.cashProfit} unpaid={f.unpaid} />
+            </TrendTile>
+            {/* Always in the DOM (hidden when closed) so aria-controls resolves, and
+                right after the tile it expands so reading order matches the eye;
+                .ledger-card's own grid-column and order keep it where it was. */}
+            <MoneyLedger f={f} year={year} id={LEDGER_ID} now={now} hidden={!ledgerOpen} taxPaid={taxPaid} />
+            <TrendTile
+              // f.unpaid is the books' figure, BEFORE tax on purpose (the ledger
+              // and the monthly trend use it). The hint's per-job figure is the
+              // customer's paper balance, so the two are labelled by basis.
+              label="Unpaid balance, before tax"
+              kind="money"
+              total={f.unpaid}
+              valueTone={f.unpaid > 0 ? 'owed' : undefined}
+              tone={f.unpaid > 0 ? 'stop' : 'ok'}
+              wide
+              lead="second"
+              t={6}
+              trend={
+                liveScope
+                  ? {
+                      scope: liveScope,
+                      pick: (m) => m.unpaid,
+                      subExtra: (m) => (m.unpaidJobs > 0 ? ` across ${plural(m.unpaidJobs, 'job')}` : ''),
+                    }
+                  : undefined
+              }
+              hint={
+                oldest ? (
+                  <>
+                    <span className="wnt-id">{oldest.jobNumber}</span> {money(oldest.cents)}{' '}
+                    {oldest.taxLine ? 'due with tax' : oldest.invoiced ? 'due' : 'before tax'} · {shortDate(oldest.date)} ·{' '}
+                    {ageWords(oldestAge)}
+                    <span className="hint-long">
+                      {' '}
+                      — {oldest.title} for {oldest.customer}.
+                      {f.uninvoicedJobs > 0 &&
+                        ` ${f.uninvoicedJobs === f.owedJobs ? (f.owedJobs === 1 ? 'It is not invoiced' : `None of the ${f.owedJobs} is invoiced`) : `${f.uninvoicedJobs} of the ${f.owedJobs} are not invoiced`}; their parts are already bought.`}
+                    </span>
+                  </>
+                ) : (
+                  'nothing owed to you'
+                )
+              }
+            />
+            <MonthVsStrip current={live.months[thisMonth]} previous={previousMonth} now={now} t={7} />
+          </section>
 
-      <section className="board-tiles" aria-label={`${yearWords} so far`} key={String(year)}>
-        <TrendTile
-          label="Jobs"
-          kind="int"
-          total={f.count}
-          t={0}
-          trend={liveScope ? { scope: liveScope, pick: (m) => m.jobs } : undefined}
-          hint={`jobs done, dated ${yearWords}, paid or not`}
-        />
-        <TrendTile
-          label="Labor hours"
-          kind="hours"
-          total={f.hours}
-          t={1}
-          trend={liveScope ? { scope: liveScope, pick: (m) => m.hours } : undefined}
-          hint="hours sold on those jobs"
-        />
-        <TrendTile
-          label="Billed"
-          kind="money"
-          total={f.charged}
-          t={2}
-          trend={liveScope ? { scope: liveScope, pick: (m) => m.billed } : undefined}
-          hint="what the done work came to, before tax"
-        />
-        <TrendTile
-          label="Collected"
-          kind="money"
-          total={f.collected}
-          valueTone="in"
-          t={3}
-          trend={liveScope ? { scope: liveScope, pick: (m) => m.collected } : undefined}
-          hint="payments received, tax included"
-        />
-        <TrendTile
-          label="Parts spend"
-          kind="money"
-          total={f.partsSpend}
-          t={4}
-          wide
-          trend={liveScope ? { scope: liveScope, pick: (m) => m.partsSpend } : undefined}
-          hint="your cost when bought, counter tax in"
-        />
-        <TrendTile
-          label="Cash profit"
-          kind="money"
-          total={f.cashProfit}
-          valueTone={f.cashProfit >= 0 ? 'in' : 'owed'}
-          tone={f.cashProfit >= 0 ? 'ok' : 'stop'}
-          wide
-          lead="lead"
-          t={5}
-          sub={
-            <>
-              of <b>{money(f.earned)}</b> earned on the work
-            </>
-          }
-          expandable={{ open: ledgerOpen, onToggle: toggleLedger, controls: LEDGER_ID, name: 'Ledger' }}
-          hint={cashHint}
-        >
-          <EarnedBar earned={f.earned} cashProfit={f.cashProfit} unpaid={f.unpaid} />
-        </TrendTile>
-        {/* Always in the DOM (hidden when closed) so aria-controls resolves, and
-            right after the tile it expands so reading order matches the eye;
-            .ledger-card's own grid-column and order keep it where it was. */}
-        <MoneyLedger f={f} year={year} id={LEDGER_ID} now={now} hidden={!ledgerOpen} taxPaid={taxPaid} />
-        <TrendTile
-          // f.unpaid is the books' figure, BEFORE tax on purpose (the ledger
-          // and the monthly trend use it). The hint's per-job figure is the
-          // customer's paper balance, so the two are labelled by basis.
-          label="Unpaid balance, before tax"
-          kind="money"
-          total={f.unpaid}
-          valueTone={f.unpaid > 0 ? 'owed' : undefined}
-          tone={f.unpaid > 0 ? 'stop' : 'ok'}
-          wide
-          lead="second"
-          t={6}
-          trend={
-            liveScope
-              ? {
-                  scope: liveScope,
-                  pick: (m) => m.unpaid,
-                  subExtra: (m) => (m.unpaidJobs > 0 ? ` across ${plural(m.unpaidJobs, 'job')}` : ''),
-                }
-              : undefined
-          }
-          hint={
-            oldest ? (
-              <>
-                <span className="wnt-id">{oldest.jobNumber}</span> {money(oldest.cents)}{' '}
-                {oldest.taxLine ? 'due with tax' : oldest.invoiced ? 'due' : 'before tax'} · {shortDate(oldest.date)} ·{' '}
-                {ageWords(oldestAge)}
-                <span className="hint-long">
-                  {' '}
-                  — {oldest.title} for {oldest.customer}.
-                  {f.uninvoicedJobs > 0 &&
-                    ` ${f.uninvoicedJobs === f.owedJobs ? (f.owedJobs === 1 ? 'It is not invoiced' : `None of the ${f.owedJobs} is invoiced`) : `${f.uninvoicedJobs} of the ${f.owedJobs} are not invoiced`}; their parts are already bought.`}
-                </span>
-              </>
-            ) : (
-              'nothing owed to you'
-            )
-          }
-        />
-        <MonthVsStrip current={live.months[thisMonth]} previous={previousMonth} now={now} t={7} />
-      </section>
+          <MonthlyChart jobs={chartJobs} year={year} />
 
-      <MonthlyChart jobs={chartJobs} year={year} />
+          <Waiting
+            requests={requests}
+            toInvoice={toInvoice}
+            invoices={openInvoices}
+            quotes={openQuotes}
+            paidByJob={paidByJob}
+            now={now}
+          />
+        </>
+      )}
 
-      <section className="recent" aria-label="Recent jobs">
-        <div className="recent-head">
-          <h2 className="section-title">Recent jobs</h2>
-          <Link href="/jobs">View all →</Link>
-        </div>
-        {recent.map((it, i) => (
-          <div key={it.job.id} className={`recent-item${i >= 3 ? ' recent-extra' : ''}`}>
-            <JobRow item={it} />
+      {!onMoney && recent.length > 0 && (
+        <section className="recent" aria-label="Recently finished">
+          <div className="recent-head">
+            <h2 className="section-title">Recently finished</h2>
+            <Link href="/jobs">View all →</Link>
           </div>
-        ))}
-      </section>
+          {recent.map((it, i) => (
+            <div key={it.job.id} className={`recent-item${i >= 3 ? ' recent-extra' : ''}`}>
+              <JobRow item={it} showMoney={false} />
+            </div>
+          ))}
+        </section>
+      )}
 
       <div className="doors">
-        <Link href="/quotes/new" className="btn">
-          + New Quote
-        </Link>
         <Link href="/reports" className="btn">
           Reports
         </Link>

@@ -10,13 +10,20 @@ import { noteVisit, visitFor } from '@/lib/search'
 import { usePathname } from 'next/navigation'
 import { useEffect, useState, useSyncExternalStore } from 'react'
 
+/**
+ * Home, with its view named. A link to plain /dashboard does nothing when the
+ * page was opened on ?view=money (dropping a param is not a navigation on a
+ * static page), and this is how the money figures leave the monitor.
+ */
+const HOME = '/dashboard?view=today'
+
 // Four places in the pill, then two round buttons beside it: Search, and the
 // gold New Job (its own button since 2026-11-05). Follow-ups left the pill on
 // 2026-11-16 to make the room: it is a door on Home and a "Go to" in Search.
 // The icons are the app's own drawings (components/icons.tsx), which replaced
 // the emoji the owner's 2026-09-12 rule had allowed here and nowhere else.
 const tabs: { href: string; label: string; icon: IconName }[] = [
-  { href: '/dashboard', label: 'Home', icon: 'home' },
+  { href: HOME, label: 'Home', icon: 'home' },
   { href: '/jobs', label: 'Jobs', icon: 'jobs' },
   { href: '/customers', label: 'People', icon: 'people' },
   { href: '/billing', label: 'Billing', icon: 'billing' },
@@ -27,7 +34,7 @@ const tabs: { href: string; label: string; icon: IconName }[] = [
 const sideNav: { label: string; items: { href: string; label: string }[] }[] = [
   {
     label: 'Overview',
-    items: [{ href: '/dashboard', label: 'Dashboard' }],
+    items: [{ href: HOME, label: 'Dashboard' }],
   },
   {
     // Quotes live with the work they describe, not with the money: a quote is
@@ -74,7 +81,7 @@ const sideNav: { label: string; items: { href: string; label: string }[] }[] = [
  * left the phone bar for its own button, so /jobs/new lights Jobs there.
  */
 function isActive(href: string, pathname: string, surface: 'rail' | 'bar') {
-  if (href === '/dashboard') return pathname === '/dashboard'
+  if (href === HOME) return pathname === '/dashboard'
   if (href === '/jobs/new') return pathname === '/jobs/new'
   if (href === '/hangar') return pathname === '/hangar'
   if (href === '/jobs') {
@@ -205,7 +212,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
 
       {/* Desktop sidebar — the app reads like a real back office on a PC */}
       <aside className="sidebar sticky top-0 hidden h-dvh flex-col overflow-y-auto px-3 py-4 sm:flex">
-        <Link href="/dashboard" className="display flex items-center gap-2 px-2 text-xl font-semibold">
+        <Link href={HOME} className="display flex items-center gap-2 px-2 text-xl font-semibold">
           <WingMark size={22} /> {BRAND_NAME}
         </Link>
         {/* Outside the link: the name is the click target, this is a label.
@@ -254,7 +261,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
             </Link>
           ) : (
             <Link
-              href="/dashboard"
+              href={HOME}
               className="glass-float chrome-btn chrome-solo"
               aria-label={`${BRAND_NAME} — dashboard`}
             >
