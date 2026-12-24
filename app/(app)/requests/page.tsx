@@ -3,8 +3,10 @@
 import { useCallback, useEffect, useState } from 'react'
 import Link from 'next/link'
 import { supabase } from '@/lib/supabase'
-import { formatDate } from '@/lib/date'
+import { formatDate, localDayOf } from '@/lib/date'
 import { useDocumentTitle } from '@/lib/title'
+import { contactMatches, nameMatches } from '@/lib/request-customer'
+import RequestCustomerForm from '@/components/RequestCustomerForm'
 
 interface ServiceRequest {
   id: string
@@ -25,6 +27,14 @@ interface ServiceRequest {
   created_at: string
 }
 
+/** Just enough of a customer to tell whether a request is from one. */
+interface KnownCustomer {
+  id: string
+  name: string
+  phone: string | null
+  email: string | null
+}
+
 const STATUS_LABEL: Record<ServiceRequest['status'], string> = {
   new: 'New',
   contacted: 'Contacted',
@@ -35,19 +45,29 @@ const STATUS_LABEL: Record<ServiceRequest['status'], string> = {
  * The inbox behind the public "Request service" form — the shop's only
  * inbound channel, since no phone number is published. Flow is deliberately
  * thin: read it, reach out (tap-to-call/text/email), mark it moved along.
- * Turning a request into a customer + job stays a human decision.
+ * Turning a request into a customer is one button (2026-12-24): it opens the
+ * new-customer form already filled in, and saves nothing until Save. A request
+ * whose phone or email is already on file shows that customer instead.
  */
 export default function RequestsPage() {
   useDocumentTitle('Service requests')
   const [requests, setRequests] = useState<ServiceRequest[] | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [showClosed, setShowClosed] = useState(false)
+  /** Null = the customer list didn't load, so "already a customer" is unknown. */
+  const [customers, setCustomers] = useState<KnownCustomer[] | null>([])
+  /** The request whose new-customer form is open. */
+  const [addingFor, setAddingFor] = useState<string | null>(null)
+  /** The request just turned into a customer, and who. Kept by id, because the
+   *  phone and email may have been corrected in the form and match no longer. */
+  const [saved, setSaved] = useState<{ requestId: string; id: string; name: string } | null>(null)
 
   const load = useCallback(async () => {
-    const { data, error } = await supabase
-      .from('service_requests')
-      .select('*')
-      .order('created_at', { ascending: false })
+    const [{ data, error }, known] = await Promise.all([
+      supabase.from('service_requests').select('*').order('created_at', { ascending: false }),
+      supabase.from('customers').select('id, name, phone, email').is('deleted_at', null).order('name'),
+    ])
+    setCustomers(known.error ? null : ((known.data as KnownCustomer[]) ?? []))
     if (error) setError(error.message)
     else setRequests((data as ServiceRequest[]) ?? [])
   }, [])
@@ -96,7 +116,12 @@ export default function RequestsPage() {
         </div>
       )}
 
-      {(showClosed ? [...open, ...closed] : open).map((r) => (
+      {(showClosed ? [...open, ...closed] : open).map((r) => {
+        const matched = contactMatches(r, customers ?? [])
+        const justSaved = saved?.requestId === r.id ? saved : null
+        const known = justSaved ? [justSaved] : matched
+        const adding = addingFor === r.id
+        return (
         <div key={r.id} className="card space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="min-w-0">
@@ -146,11 +171,49 @@ export default function RequestsPage() {
             )}
           </div>
 
+          {known.length > 0 && !adding && (
+            <div className="flex flex-wrap items-center gap-2 text-sm">
+              <span role={justSaved ? 'status' : undefined} style={{ color: justSaved ? 'var(--green)' : 'var(--text2)' }}>
+                {justSaved ? 'Customer saved ✓' : 'Already a customer:'}
+              </span>
+              {known.map((c) => (
+                <Link key={c.id} href={`/customers/${c.id}`} className="btn btn-sm">
+                  {`Open ${c.name}`}
+                </Link>
+              ))}
+            </div>
+          )}
+
+          {adding && (
+            <RequestCustomerForm
+              request={r}
+              sameName={nameMatches(r, customers ?? [])}
+              checkFailed={customers === null}
+              onCancel={() => setAddingFor(null)}
+              onSaved={(c) => {
+                setSaved({ requestId: r.id, ...c })
+                setAddingFor(null)
+                load()
+              }}
+            />
+          )}
+
           <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-2" style={{ borderColor: 'var(--border)' }}>
             <span className="text-xs" style={{ color: 'var(--text3)' }}>
-              {formatDate(r.created_at.slice(0, 10))}
+              {formatDate(localDayOf(r.created_at))}
             </span>
-            <div className="flex gap-2">
+            <div className="flex flex-wrap gap-2 sm:justify-end">
+              {known.length === 0 && !adding && (
+                <button
+                  className="btn btn-sm btn-primary"
+                  onClick={() => {
+                    setAddingFor(r.id)
+                    setSaved(null)
+                  }}
+                >
+                  Create customer
+                </button>
+              )}
               {r.status === 'new' && (
                 <button className="btn btn-sm" onClick={() => setStatus(r, 'contacted')}>
                   Mark contacted
@@ -173,7 +236,8 @@ export default function RequestsPage() {
             </div>
           </div>
         </div>
-      ))}
+        )
+      })}
     </div>
   )
 }
