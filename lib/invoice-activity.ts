@@ -59,6 +59,10 @@ export interface Device {
  * them, usually from a desktop Linux browser or something that calls itself a
  * bot, often within a minute of the email going. That is flagged so an open
  * from one is not read as the customer (an estimate was, 2026-11-30).
+ *
+ * link_open_is_person (0082) is the database's copy of this, which decides
+ * whether an open marks a draft sent. Keep the two together; it is stricter in
+ * one way: a browser that does not say what it is never marks anything.
  */
 export function deviceOf(ua: string | null | undefined): Device {
   if (!ua) return { label: 'an unknown browser', checker: false }
@@ -107,9 +111,20 @@ export function activityLines(
   sentAt: string | null,
   rows: InvoiceActivity[],
   cardPayments: ActivityPayment[],
+  /** How it was marked sent (0082). Missing = before 0082, by the old rule. */
+  sentVia?: 'owner' | 'opened' | null,
 ): ActivityLine[] {
   const lines: ActivityLine[] = []
-  if (sentAt) lines.push({ at: sentAt, words: 'Sent', tone: 'muted' })
+  // Marked by the open itself: the two share one time, so it goes after it.
+  const sent: ActivityLine | null = sentAt
+    ? {
+        at: sentAt,
+        words:
+          sentVia === 'owner' ? 'Marked sent by you' : sentVia === 'opened' ? 'Marked sent, because it was opened' : 'Sent',
+        tone: 'muted',
+      }
+    : null
+  if (sent && sentVia !== 'opened') lines.push(sent)
   for (const r of rows) {
     const device = deviceOf(r.user_agent)
     if (r.kind === 'opened') {
@@ -123,6 +138,7 @@ export function activityLines(
       lines.push({ at: r.at, words: `Tapped Pay by card on ${device.label}`, tone: 'wait' })
     }
   }
+  if (sent && sentVia === 'opened') lines.push(sent)
   for (const p of cardPayments) {
     lines.push({ at: p.created_at, words: `Paid ${formatCents(p.amount_cents)} by card`, tone: 'good' })
   }

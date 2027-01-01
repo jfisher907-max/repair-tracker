@@ -17,12 +17,12 @@
 // 2026-12-01: "it also doesn't show me which email address the report will be
 // sent from"): the shop's own address, from Settings.
 //
-// `onSend` runs the first time the text leaves the card (Copy the email, or
-// either Open), never when the card only opens: the text carries the
-// customer's link, so that is the moment it can reach them, and the page marks
-// a draft sent then. Copying the address or the subject alone marks nothing.
+// `onSend` runs when the text leaves the card (Copy the email, or either
+// Open), never when the card only opens. Copied or opened is not sent (owner,
+// 2026-12-31), so the page marks nothing then: it asks whether a draft went
+// out, in `footer`, under the buttons just tapped.
 
-import { useRef, useState, type ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import { gmailHandoff } from '@/lib/mailto'
 
 export interface EmailDraft {
@@ -65,6 +65,7 @@ export function EmailCard({
   onSend,
   onClose,
   children,
+  footer,
 }: {
   email: EmailDraft
   /** The shop's own address: the one to send from, and Gmail's account. */
@@ -72,26 +73,21 @@ export function EmailCard({
   /** The paper's own word, lower case: "estimate", "quote", "invoice". */
   what: string
   customerName: string
-  /** Once per card, when the text first leaves it (see the top of the file). */
+  /** Each time the text leaves the card (see the top of the file). */
   onSend?: () => void
   onClose: () => void
-  /** The page's own line about the email (marked as sent, with its Undo). */
+  /** The page's own line about the email, above everything else. */
   children?: ReactNode
+  /** The page's question about whether it went out, below the buttons. */
+  footer?: ReactNode
 }) {
   const [copied, setCopied] = useState<Part | null>(null)
   // A browser may refuse the clipboard. Every part is on the card as text, so
   // it can still be selected and copied by hand.
   const [refused, setRefused] = useState(false)
-  const sent = useRef(false)
-
-  function sending() {
-    if (sent.current) return
-    sent.current = true
-    onSend?.()
-  }
 
   async function copy(part: Part, text: string) {
-    if (part === 'body') sending()
+    if (part === 'body') onSend?.()
     try {
       await navigator.clipboard.writeText(text)
       setCopied(part)
@@ -195,16 +191,18 @@ export function EmailCard({
           </p>
         )}
         <div className="flex flex-wrap items-center gap-2">
-          <a className="btn btn-sm" href={inGmail.href} target="_blank" rel="noopener noreferrer" onClick={sending}>
+          <a className="btn btn-sm" href={inGmail.href} target="_blank" rel="noopener noreferrer" onClick={onSend}>
             Open in Gmail
           </a>
           {/* The device's own mail app: his iPhone's works; the shop PC's is
               Outlook. A link, so it opens from a plain tap. */}
-          <a className="btn btn-sm" href={email.href} onClick={sending}>
+          <a className="btn btn-sm" href={email.href} onClick={onSend}>
             Open in mail app
           </a>
         </div>
       </div>
+
+      {footer}
 
       <div className="flex justify-end">
         <button type="button" className="btn btn-sm" onClick={onClose}>

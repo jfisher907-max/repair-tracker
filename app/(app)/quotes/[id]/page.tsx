@@ -1,7 +1,7 @@
 'use client'
 
 import Link from 'next/link'
-import { use, useCallback, useEffect, useState } from 'react'
+import { use, useCallback, useEffect, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import QuoteForm from '@/components/QuoteForm'
 import DocView, { type DocData } from '@/components/DocView'
@@ -13,6 +13,7 @@ import { formatCents } from '@/lib/money'
 import { todayLocalIso } from '@/lib/date'
 import { buildQuoteEmail } from '@/lib/quote-email'
 import { EmailButton, EmailCard } from '@/components/EmailHandoff'
+import { AskSent, MarkSentButton, MarkedSent, type SendNote } from '@/components/MarkSent'
 import { PAPER, lineOf, marksOf, paperErrorWords, serviceMarkText } from '@/lib/service-line'
 import { EXTRA_WORK, isJobClosedError, startsNewJob, type AddOnTarget } from '@/lib/extra-work'
 import {
@@ -21,7 +22,6 @@ import {
   type DepositKind,
   type Quote,
   type QuoteLine,
-  type QuoteStatus,
   type Settings,
   type Vehicle,
 } from '@/lib/types'
@@ -59,8 +59,11 @@ export default function QuoteDetailPage({ params }: { params: Promise<{ id: stri
   const [shareMsg, setShareMsg] = useState('')
   /** The Email button was tapped: show its card (and Undo). */
   const [emailOpened, setEmailOpened] = useState(false)
-  /** The email's text, copied or opened from it, moved the quote from draft to sent. */
-  const [emailMarkedSent, setEmailMarkedSent] = useState(false)
+  /** Asking whether a draft went out, or just marked sent by the owner
+   *  (components/MarkSent), and which part of the page it belongs under. */
+  const [sendNote, setSendNote] = useState<SendNote>(null)
+  /** What marking it sent replaced, for Undo. */
+  const beforeSent = useRef<Pick<Quote, 'sent_at' | 'sent_via'>>({ sent_at: null, sent_via: null })
   const [converting, setConverting] = useState(false)
   /** Recording a customer decision that arrived off-line (phone, in person, text). */
   const [recording, setRecording] = useState<'approved' | 'declined' | null>(null)
@@ -368,11 +371,10 @@ export default function QuoteDetailPage({ params }: { params: Promise<{ id: stri
     }
   }
 
-  async function setStatus(status: QuoteStatus) {
-    const patch: Partial<Quote> = { status }
-    if (status === 'sent' && !quote!.sent_at) patch.sent_at = new Date().toISOString()
-    if (status === 'approved' || status === 'declined') patch.decided_at = new Date().toISOString()
-    const { error } = await supabase.from('quotes').update(patch).eq('id', id)
+  /** Written only while the quote still has the status this page shows: the
+   *  customer can open and approve it meanwhile, and that must stand. */
+  async function saveSent(patch: Partial<Quote>, from: Quote['status']) {
+    const { error } = await supabase.from('quotes').update(patch).eq('id', id).eq('status', from)
     if (error) alert(paperErrorWords(error) ?? error.message)
     else await load()
   }
@@ -381,13 +383,37 @@ export default function QuoteDetailPage({ params }: { params: Promise<{ id: stri
    *  the send otherwise): said before the link is shared, not after. */
   const needsAircraft = line === 'aviation' && !quote.vehicle_id
 
+  /** The owner says the customer has it. Only this, or the customer opening
+   *  the link (0082), makes a draft sent, and only a sent one can be approved
+   *  from the link (respond_public_quote). */
+  async function markSent() {
+    if (needsAircraft) {
+      alert(paperErrorWords('quote_needs_aircraft'))
+      return
+    }
+    beforeSent.current = { sent_at: quote!.sent_at, sent_via: quote!.sent_via ?? null }
+    setSendNote((was) => ({ kind: 'marked', from: was?.from ?? 'page' }))
+    await saveSent(
+      {
+        status: 'sent',
+        sent_via: 'owner',
+        ...(quote!.sent_at ? {} : { sent_at: new Date().toISOString() }),
+      },
+      'draft',
+    )
+  }
+
+  async function undoSent() {
+    setSendNote(null)
+    await saveSent({ status: 'draft', ...beforeSent.current }, 'sent')
+  }
+
   async function shareLink() {
     if (needsAircraft) {
       alert(paperErrorWords('quote_needs_aircraft'))
       return
     }
-    // Sharing implies sending — but only a share that actually HAPPENED.
-    // Cancelling the share sheet used to leave a draft marked "sent".
+    const draft = quote!.status === 'draft'
     try {
       if (navigator.share) {
         await navigator.share({
@@ -397,17 +423,43 @@ export default function QuoteDetailPage({ params }: { params: Promise<{ id: stri
           text: shareText,
           url: publicUrl,
         })
-        setShareMsg('Shared ✓')
+        if (!draft) setShareMsg('Shared ✓')
       } else {
         await navigator.clipboard.writeText(publicUrl)
         setShareMsg('Link copied — text it to the customer ✓')
       }
-      if (quote!.status === 'draft') await setStatus('sent')
     } catch {
       setShareMsg('')
     }
+    // Neither answer proves it reached the customer (see the invoice page),
+    // so a draft asks, and stays one until told.
+    if (draft) setSendNote({ kind: 'ask', from: 'page' })
     setTimeout(() => setShareMsg(''), 3000)
   }
+
+  const firstName = customer?.name?.split(/\s+/)[0] || 'the customer'
+  /** The question, or what marking it did; null once the draft is settled. */
+  const sendNotice =
+    sendNote?.kind === 'ask' && quote.status === 'draft' ? (
+      <AskSent
+        number={quote.quote_number}
+        customer={firstName}
+        until={
+          // Sent once, then edited: its old link still opens, so an open
+          // proves nothing about this version and never marks it (0082).
+          quote.sent_at
+            ? `You edited it after it last went out, so ${firstName} can’t approve it until you mark it as sent.`
+            : `It stays a draft until you say so, or until ${firstName} opens the link.`
+        }
+        onYes={() => void markSent()}
+        onNotYet={() => setSendNote(null)}
+      />
+    ) : sendNote?.kind === 'marked' && quote.sent_via === 'owner' && quote.status === 'sent' ? (
+      <MarkedSent
+        words={`Marked sent by you, so ${firstName} can approve it from the link.`}
+        onUndo={() => void undoSent()}
+      />
+    ) : null
 
   /**
    * Add-on path: the job already exists. While it is OPEN, the approved lines
@@ -678,6 +730,7 @@ export default function QuoteDetailPage({ params }: { params: Promise<{ id: stri
                 style={{ color: quote.viewed_at ? 'var(--green)' : 'var(--text3)' }}
                 title="Whether the customer has opened the quote link"
               >
+                {quote.status !== 'draft' && quote.sent_via === 'owner' && 'marked sent by you · '}
                 {quote.viewed_at ? (
                   `viewed ${new Date(quote.viewed_at).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}`
                 ) : (
@@ -729,9 +782,9 @@ export default function QuoteDetailPage({ params }: { params: Promise<{ id: stri
                 return
               }
               setEmailOpened(true)
-              setEmailMarkedSent(false)
             }}
           />
+          {quote.status === 'draft' && <MarkSentButton onMark={() => void markSent()} />}
           <button className="btn btn-sm" onClick={() => window.print()}>Print</button>
           <button
             className="btn btn-sm"
@@ -808,6 +861,7 @@ export default function QuoteDetailPage({ params }: { params: Promise<{ id: stri
           <p className="text-sm" role="status" style={{ color: 'var(--status-wait-fg)' }}>{landMsg}</p>
         )}
         {shareMsg && <p className="text-sm" style={{ color: 'var(--green)' }}>{shareMsg}</p>}
+        {sendNote?.from === 'page' && sendNotice}
         {/* The Email button's card: the address, subject and text to copy,
             or open it written out in Gmail or the mail app (EmailHandoff). */}
         {emailOpened && (
@@ -817,42 +871,17 @@ export default function QuoteDetailPage({ params }: { params: Promise<{ id: stri
             what={paper.quoteLower}
             customerName={customer?.name ?? ''}
             onSend={() => {
-              // The customer's link only takes an approval once the quote is
-              // SENT (respond_public_quote), so a draft is marked sent the
-              // first time the text leaves the card (it carries the link),
-              // before it can reach anyone: an email that asks for an
-              // approval its link then refuses is the worse mistake. A copied
-              // text or a Gmail tab cannot report whether the email went, so
-              // the card offers Undo. Nothing unloads the page, so this save
-              // finishes.
-              if (quote.status === 'draft') {
-                setEmailMarkedSent(true)
-                void setStatus('sent')
-              }
+              // The text, with the link in it, just left the card. Whether the
+              // email then went is his to say; the customer opening the link
+              // says it too, which is what lets them approve it.
+              if (quote.status === 'draft') setSendNote({ kind: 'ask', from: 'email' })
             }}
             onClose={() => {
               setEmailOpened(false)
-              setEmailMarkedSent(false)
+              setSendNote((was) => was && { ...was, from: 'page' })
             }}
+            footer={sendNote?.from === 'email' ? sendNotice : null}
           >
-            {emailMarkedSent && quote.status === 'sent' && (
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-sm">
-                  Marked as sent, so {customer?.name?.split(/\s+/)[0] || 'the customer'} can approve it from the
-                  link. Didn’t send the email?
-                </span>
-                <button
-                  className="btn btn-sm"
-                  onClick={async () => {
-                    setEmailOpened(false)
-                    setEmailMarkedSent(false)
-                    await setStatus('draft')
-                  }}
-                >
-                  Undo
-                </button>
-              </div>
-            )}
           </EmailCard>
         )}
         {recording && (

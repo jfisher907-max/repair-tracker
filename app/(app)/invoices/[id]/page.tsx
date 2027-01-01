@@ -14,6 +14,7 @@ import { buildInvoiceEmail } from '@/lib/invoice-email'
 import { invoiceReportName, loadInvoiceReport, type InvoiceReport } from '@/lib/invoice-report'
 import { invoiceChipStatus, invoiceStatusText, isNoChargeInvoice } from '@/lib/no-charge'
 import { EmailButton, EmailCard } from '@/components/EmailHandoff'
+import { AskSent, MarkSentButton, MarkedSent, type SendNote } from '@/components/MarkSent'
 import { PAYMENT_METHODS, recordPayment, syncJobPayment } from '@/lib/payments'
 import { formatDate } from '@/lib/date'
 import {
@@ -61,11 +62,12 @@ export default function InvoiceDetailPage({ params }: { params: Promise<{ id: st
   const [report, setReport] = useState<InvoiceReport | null>(null)
   /** The Email button was tapped: show its card (and Undo). */
   const [emailOpened, setEmailOpened] = useState(false)
-  /** ...and the email's text, copied or opened from it, marked a draft as
-   *  sent. Holds the sent date it replaced,
-   *  so Undo puts back a draft that had been issued before (a paid invoice that
-   *  fell back to draft keeps its sent_at) instead of making it look unsent. */
-  const [emailMarkedSent, setEmailMarkedSent] = useState<{ prevSentAt: string | null } | null>(null)
+  /** Asking whether a draft went out, or just marked sent by the owner
+   *  (components/MarkSent), and which part of the page it belongs under. */
+  const [sendNote, setSendNote] = useState<SendNote>(null)
+  /** What marking it sent replaced, for Undo: a draft that had been issued
+   *  before (a paid invoice that fell back to draft) keeps its sent date. */
+  const beforeSent = useRef<Pick<Invoice, 'sent_at' | 'sent_via'>>({ sent_at: null, sent_via: null })
   const [payOpen, setPayOpen] = useState(false)
   const [payAmount, setPayAmount] = useState('')
   const [payMethod, setPayMethod] = useState<PaymentMethod>('cash')
@@ -399,8 +401,11 @@ export default function InvoiceDetailPage({ params }: { params: Promise<{ id: st
     report: report ? { ...report, link: `${window.location.origin}/r/${report.token}` } : null,
   })
 
-  async function patch(fields: Partial<Invoice>, alsoJob?: 'paid') {
-    const { error } = await supabase.from('invoices').update(fields).eq('id', id)
+  /** `from`: write only while the invoice still has one of these statuses. The
+   *  customer can open or pay it while this page is showing something older. */
+  async function patch(fields: Partial<Invoice>, alsoJob?: 'paid', from?: Invoice['status'][]) {
+    const write = supabase.from('invoices').update(fields).eq('id', id)
+    const { error } = await (from ? write.in('status', from) : write)
     if (error) {
       alert(paperErrorWords(error) ?? error.message)
       return
@@ -425,10 +430,25 @@ export default function InvoiceDetailPage({ params }: { params: Promise<{ id: st
     await load()
   }
 
+  /** The owner says the customer has it. Only this, or the customer opening
+   *  the link (0082), makes a draft sent. */
+  async function markSent() {
+    beforeSent.current = { sent_at: invoice!.sent_at, sent_via: invoice!.sent_via ?? null }
+    setSendNote((was) => ({ kind: 'marked', from: was?.from ?? 'page' }))
+    await patch({ status: 'sent', sent_at: new Date().toISOString(), sent_via: 'owner' }, undefined, ['draft'])
+  }
+
+  async function undoSent() {
+    setSendNote(null)
+    await patch(
+      { status: 'draft', ...beforeSent.current, ...(noCharge ? { paid_at: null } : {}) },
+      undefined,
+      noCharge ? ['sent', 'paid'] : ['sent'],
+    )
+  }
+
   async function shareLink() {
-    // The status flips to "sent" only AFTER the share actually happens —
-    // cancelling the share sheet used to stamp sent_at anyway, starting
-    // overdue math on a document the customer never received.
+    const draft = invoice!.status === 'draft'
     try {
       if (navigator.share) {
         await navigator.share({
@@ -436,24 +456,47 @@ export default function InvoiceDetailPage({ params }: { params: Promise<{ id: st
           text: shareText,
           url: publicUrl,
         })
-        setShareMsg('Shared ✓')
+        if (!draft) setShareMsg('Shared ✓')
       } else {
         await navigator.clipboard.writeText(publicUrl)
         setShareMsg('Link copied — text it to the customer ✓')
       }
-      if (invoice!.status === 'draft') {
-        await patch({ status: 'sent', sent_at: new Date().toISOString() })
-      }
     } catch {
       setShareMsg('')
     }
+    // Neither answer proves anything: a share menu that closed happily may
+    // have left an unsent text, and one that says "cancelled" may have handed
+    // the link to another app. So a draft asks, and stays one until told.
+    if (draft) setSendNote({ kind: 'ask', from: 'page' })
     setTimeout(() => setShareMsg(''), 3000)
   }
+
+  const firstName = invoice.customer_name.split(/\s+/)[0] || 'the customer'
+  /** The question, or what marking it did; null once the draft is settled
+   *  (the customer opening the link settles it too). */
+  const sendNotice =
+    sendNote?.kind === 'ask' && invoice.status === 'draft' ? (
+      <AskSent
+        number={invoice.invoice_number}
+        customer={firstName}
+        until={`It stays a draft until you say so, or until ${firstName} opens the link.`}
+        onYes={() => void markSent()}
+        onNotYet={() => setSendNote(null)}
+      />
+    ) : // A no-charge invoice settles the moment it is sent, so its Undo shows while paid.
+    sendNote?.kind === 'marked' &&
+      invoice.sent_via === 'owner' &&
+      (invoice.status === 'sent' || (noCharge && invoice.status === 'paid')) ? (
+      <MarkedSent
+        words={`Marked sent by you, so this is now ${firstName}’s copy and stays as it is.`}
+        onUndo={() => void undoSent()}
+      />
+    ) : null
 
   // The customer's side of this invoice (0077): sent, opened, tapped Pay,
   // paid, each with its time. Shown once there is anything to say.
   const cardPays = cardPaymentsOn(invoice.id, payments)
-  const linkLines = activity ? activityLines(invoice.sent_at, activity, cardPays) : []
+  const linkLines = activity ? activityLines(invoice.sent_at, activity, cardPays, invoice.sent_via) : []
   const linkSummary = activity ? activitySummary(invoice.status, invoice.sent_at, activity, cardPays) : null
   const showLink = activity !== null && (!!invoice.sent_at || linkLines.length > 0)
 
@@ -476,10 +519,10 @@ export default function InvoiceDetailPage({ params }: { params: Promise<{ id: st
             <EmailButton
               onTap={() => {
                 setEmailOpened(true)
-                setEmailMarkedSent(null)
               }}
             />
           )}
+          {invoice.status === 'draft' && <MarkSentButton onMark={() => void markSent()} />}
           <button className="btn btn-sm" onClick={() => window.print()}>Print</button>
           {invoice.status === 'paid' && settings?.google_review_url && (
             <button
@@ -867,6 +910,7 @@ export default function InvoiceDetailPage({ params }: { params: Promise<{ id: st
           </div>
         )}
         {shareMsg && <p className="text-sm" style={{ color: 'var(--green)' }}>{shareMsg}</p>}
+        {sendNote?.from === 'page' && sendNotice}
         {/* The Email button's card: the address, subject and text to copy,
             or open it written out in Gmail or the mail app (EmailHandoff). */}
         {emailOpened && (
@@ -876,20 +920,15 @@ export default function InvoiceDetailPage({ params }: { params: Promise<{ id: st
             what="invoice"
             customerName={invoice.customer_name}
             onSend={() => {
-              // Send link marks a draft sent once the share goes, but a
-              // copied text or a Gmail tab cannot report whether the email
-              // went. So the first time the text leaves the card (it carries
-              // the link) marks it sent, and the card offers Undo. Nothing
-              // unloads the page, so this save finishes.
-              if (invoice.status === 'draft') {
-                setEmailMarkedSent({ prevSentAt: invoice.sent_at })
-                void patch({ status: 'sent', sent_at: new Date().toISOString() })
-              }
+              // The text, with the link in it, just left the card. Whether the
+              // email then went is his to say.
+              if (invoice.status === 'draft') setSendNote({ kind: 'ask', from: 'email' })
             }}
             onClose={() => {
               setEmailOpened(false)
-              setEmailMarkedSent(null)
+              setSendNote((was) => was && { ...was, from: 'page' })
             }}
+            footer={sendNote?.from === 'email' ? sendNotice : null}
           >
             {/* The report goes out in this email (lib/invoice-report), so it needs no email of its own. */}
             {report && (
@@ -897,37 +936,14 @@ export default function InvoiceDetailPage({ params }: { params: Promise<{ id: st
                 {`Includes ${invoiceReportName(report)}${report.overall ? ` (${report.overall})` : ''}, with its link. No need to email the report separately.`}
               </p>
             )}
-            {/* A no-charge invoice settles the moment it is sent, so its Undo shows while paid. */}
-            {emailMarkedSent && (invoice.status === 'sent' || (noCharge && invoice.status === 'paid')) && (
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-sm">
-                  Marked as sent, so this is now {invoice.customer_name.split(/\s+/)[0] || 'the customer'}&apos;s copy
-                  and stays as it is. Didn’t send the email?
-                </span>
-                <button
-                  className="btn btn-sm"
-                  onClick={async () => {
-                    const prevSentAt = emailMarkedSent.prevSentAt
-                    setEmailOpened(false)
-                    setEmailMarkedSent(null)
-                    await patch(
-                      noCharge
-                        ? { status: 'draft', sent_at: prevSentAt, paid_at: null }
-                        : { status: 'draft', sent_at: prevSentAt },
-                    )
-                  }}
-                >
-                  Undo
-                </button>
-              </div>
-            )}
           </EmailCard>
         )}
         <p className="text-xs" style={{ color: 'var(--text3)' }}>
           {invoice.status === 'draft' ? (
             <>
-              This draft hasn&apos;t been sent — <b>↻ Update from job</b> pulls the latest parts
-              and labor into it, keeping the same number. It freezes once you send it.
+              This is a draft until you tap <b>Mark as sent</b> or the customer opens the link. Until
+              then, <b>↻ Update from job</b> pulls the latest parts and labor into it, keeping the
+              same number. It freezes once sent.
             </>
           ) : (
             <>

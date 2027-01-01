@@ -260,6 +260,9 @@ export interface Quote {
   /** The resolved deposit, frozen at approval. Null until approved / none. */
   deposit_cents: number | null
   sent_at: string | null
+  /** How it was marked sent (0082): the owner said so, or the customer opened
+   *  the link. Null = never sent, or marked before 0082. */
+  sent_via?: 'owner' | 'opened' | null
   decided_at: string | null
   approved_by_name: string | null
   approval_consent: boolean | null
@@ -408,6 +411,9 @@ export interface Invoice {
   no_charge_reason?: 'courtesy' | 'warranty' | 'other' | null
   public_token: string
   sent_at: string | null
+  /** How it was marked sent (0082): the owner said so, or the customer opened
+   *  the link. Null = never sent, or marked before 0082. */
+  sent_via?: 'owner' | 'opened' | null
   paid_at: string | null
   created_at: string
   updated_at: string

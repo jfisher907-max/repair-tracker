@@ -1,6 +1,6 @@
 'use client'
 
-import { use, useCallback, useEffect, useState } from 'react'
+import { use, useCallback, useEffect, useRef, useState } from 'react'
 import DocView, { type DocData } from '@/components/DocView'
 import { formatCents } from '@/lib/money'
 import { BRAND_NAME } from '@/lib/brand'
@@ -100,6 +100,9 @@ export default function PublicInvoicePage({ params }: { params: Promise<{ token:
   const [paying, setPaying] = useState(false)
   const [payError, setPayError] = useState<string | null>(null)
 
+  /** The status as last read, for the re-read after a draft is opened. */
+  const lastStatus = useRef<string | null>(null)
+
   // Async, and its promise is the read: the return-from-checkout hook waits
   // for it before it asks Stripe again.
   const reload = useCallback(async () => {
@@ -110,6 +113,7 @@ export default function PublicInvoicePage({ params }: { params: Promise<{ token:
     }
     const { data, error } = await supabase.rpc('get_public_invoice', { token })
     if (data && !error) {
+      lastStatus.current = (data as PublicInvoice).status
       setInvoice(data as PublicInvoice)
       setFailedReads(0)
       return
@@ -154,11 +158,15 @@ export default function PublicInvoicePage({ params }: { params: Promise<{ token:
     // invoice is on screen, never in its way. The shop's own visits, signed
     // in, are not counted (the database skips them).
     supabase.rpc('log_invoice_opened', { token }).then(
-      () => {},
+      () => {
+        // Opening a draft marks it sent (0082): read it again, so the
+        // customer's own copy does not go on saying "draft".
+        if (lastStatus.current === 'draft') void reload()
+      },
       () => {},
     )
     void loadInvoiceReport(token).then(setReport)
-  }, [token, invoiceRead])
+  }, [token, invoiceRead, reload])
 
   // Back from Checkout: confirm with Stripe directly (the webhook can land
   // a beat after the customer does), then let the balance catch up. While

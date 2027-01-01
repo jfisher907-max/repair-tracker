@@ -103,7 +103,7 @@ export default function PublicQuotePage({ params }: { params: Promise<{ token: s
     }
     // Fire-and-forget: stamps first-view time so the shop can tell "never
     // opened it" from "opened it and went quiet". Must never block the page.
-    supabase.rpc('mark_quote_viewed', { token }).then(
+    const marked = supabase.rpc('mark_quote_viewed', { token }).then(
       () => {},
       () => {},
     )
@@ -111,6 +111,13 @@ export default function PublicQuotePage({ params }: { params: Promise<{ token: s
     if (data && !error) {
       setQuote(data as PublicQuote)
       setFailedReads(0)
+      // Opening a draft marks it sent (0082), and only a sent one can be
+      // approved. This read can beat that, so read it once more after it.
+      if ((data as PublicQuote).status === 'draft') {
+        await marked
+        const again = await supabase.rpc('get_public_quote', { token })
+        if (again.data && !again.error) setQuote(again.data as PublicQuote)
+      }
       return
     }
     // No such estimate (the database said so): the link is not valid.
